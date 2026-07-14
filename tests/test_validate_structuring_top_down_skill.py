@@ -48,6 +48,32 @@ class StaticSkillValidatorTests(unittest.TestCase):
         mutated_ui = self.ui.replace("default_prompt:", "example_prompt:", 1)
         self.assertIn("UI default prompt invokes the skill", validate_texts(self.skill, mutated_ui))
 
+    def test_frontmatter_requires_a_closing_delimiter(self) -> None:
+        mutated = self.skill.replace("\n---\n\n# Top-Down", "\n\n# Top-Down", 1)
+        self.assertIn("frontmatter name matches folder", validate_texts(mutated, self.ui))
+
+    def test_default_prompt_must_be_under_interface(self) -> None:
+        mutated_ui = self.ui.replace("interface:", "other:", 1)
+        self.assertIn("UI default prompt invokes the skill", validate_texts(self.skill, mutated_ui))
+
+    def test_later_comparison_rules_cannot_reintroduce_negative_baselines(self) -> None:
+        mutated = self.skill.replace(
+            "口径一致、基准存在且上期值大于 0 时，是否同时给出",
+            "本期值和上期值均存在时，是否同时给出",
+            1,
+        )
+        self.assertIn(
+            "self-check preserves comparison exceptions",
+            validate_texts(mutated, self.ui),
+        )
+
+    def test_later_title_rules_cannot_remove_fixed_template_exception(self) -> None:
+        mutated = self.skill.replace("固定模板除外", "所有情况一律禁止", 1)
+        self.assertIn(
+            "repeated title rules preserve template exceptions",
+            validate_texts(mutated, self.ui),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

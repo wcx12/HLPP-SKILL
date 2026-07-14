@@ -12,18 +12,36 @@ UI_FILE = SKILL_DIR / "agents" / "openai.yaml"
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
-    if not markdown.startswith("---\n"):
-        return {}
-    try:
-        raw = markdown.split("---", 2)[1]
-    except IndexError:
+    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", markdown, re.S)
+    if not match:
         return {}
 
     result: dict[str, str] = {}
-    for line in raw.splitlines():
+    for line in match.group(1).splitlines():
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
+        result[key.strip()] = value.strip().strip('"\'')
+    return result
+
+
+def parse_interface(ui: str) -> dict[str, str]:
+    lines = ui.splitlines()
+    try:
+        start = next(index for index, line in enumerate(lines) if line.strip() == "interface:")
+    except StopIteration:
+        return {}
+
+    result: dict[str, str] = {}
+    for line in lines[start + 1 :]:
+        if not line.strip():
+            continue
+        if not line.startswith("  ") or line.startswith("    "):
+            break
+        stripped = line.strip()
+        if ":" not in stripped:
+            continue
+        key, value = stripped.split(":", 1)
         result[key.strip()] = value.strip().strip('"\'')
     return result
 
@@ -39,12 +57,16 @@ def parse_sections(markdown: str) -> dict[str, str]:
 
 def validate_texts(skill: str, ui: str) -> list[str]:
     frontmatter = parse_frontmatter(skill)
+    interface = parse_interface(ui)
     sections = parse_sections(skill)
     core = sections.get("核心原则", "")
     workflow = sections.get("工作流", "")
     elements = sections.get("四要素写法", "")
     momentum = sections.get("周报与向上汇报的积极态势", "")
+    skeleton = sections.get("推荐输出骨架", "")
     missing = sections.get("缺失信息与指令冲突", "")
+    self_check = sections.get("快速自检", "")
+    forbidden = sections.get("禁止模式", "")
 
     checks = {
         "frontmatter name matches folder": (
@@ -53,12 +75,8 @@ def validate_texts(skill: str, ui: str) -> list[str]:
         "description has explicit trigger": frontmatter.get("description", "").startswith(
             "Use when"
         ),
-        "UI default prompt invokes the skill": bool(
-            re.search(
-                r'^\s{2}default_prompt:\s*["\'].*\$structuring-top-down-communication.*["\']\s*$',
-                ui,
-                re.M,
-            )
+        "UI default prompt invokes the skill": (
+            "$structuring-top-down-communication" in interface.get("default_prompt", "")
         ),
         "preserves source quantifiers": (
             "不得增加原文没有的“全部”“均已”“显著”等判断" in core
@@ -94,6 +112,17 @@ def validate_texts(skill: str, ui: str) -> list[str]:
         "table preserves comparison exceptions": (
             "仅在口径一致、基准存在且上期值大于 0 时" in elements
         ),
+        "self-check preserves comparison exceptions": (
+            "口径一致、基准存在且上期值大于 0 时" in self_check
+            and "否则是否说明不可比原因" in self_check
+            and "上期值大于 0 时" in forbidden
+            and "零值或负基准默认不计算" in forbidden
+        ),
+        "repeated title rules preserve template exceptions": (
+            "固定模板除外" in skeleton
+            and "除固定模板外" in self_check
+            and "用户或组织模板要求固定栏目时保留" in forbidden
+        ),
         "checks metric observation windows": (
             "必须指出时间冲突" in workflow
             and "指标尚未成熟" in workflow
@@ -122,6 +151,8 @@ def main() -> int:
         "guards unsupported intensity words",
         "requires valid absolute and relative changes",
         "table preserves comparison exceptions",
+        "self-check preserves comparison exceptions",
+        "repeated title rules preserve template exceptions",
         "checks metric observation windows",
         "complete example states the total",
     ]
