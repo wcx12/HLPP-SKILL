@@ -1,0 +1,97 @@
+# HLPP-SKILL
+
+HLPP-SKILL 是一个可持续扩展的 Codex SKILL 集合，用于沉淀来自真实工作实践的方法、流程和表达框架。每个技能都放在独立目录中，可以单独安装和调用。
+
+## 可用 SKILL
+
+| SKILL | 适用场景 | 调用名称 |
+|---|---|---|
+| [Top-Down 业务表达](./skills/structuring-top-down-communication/) | 周报、项目进展、管理层汇报、业务方案和分析报告的撰写或重写 | `$structuring-top-down-communication` |
+
+## 经验来源与致谢
+
+Top-Down 业务表达 SKILL 的核心方法框架源自钰渟姐在业务汇报与信息同步中的实践经验，经结构化整理后形成可复用的 Codex 技能。
+
+## 安装方法
+
+### 方法一：使用 skill-installer（推荐）
+
+在 Codex 中发送：
+
+```text
+使用 $skill-installer 从下面的 GitHub 地址安装这个技能：
+https://github.com/wcx12/HLPP-SKILL/tree/main/skills/structuring-top-down-communication
+```
+
+安装完成后，在下一次任务中即可使用该技能。
+
+### 方法二：手动安装
+
+Codex 默认从 `$CODEX_HOME/skills` 加载个人技能；未设置 `CODEX_HOME` 时，通常使用 `~/.codex/skills`。
+
+Windows PowerShell：
+
+```powershell
+git clone https://github.com/wcx12/HLPP-SKILL.git
+New-Item -ItemType Directory -Force "$HOME\.codex\skills" | Out-Null
+Copy-Item -Recurse ".\HLPP-SKILL\skills\structuring-top-down-communication" "$HOME\.codex\skills\"
+```
+
+macOS / Linux：
+
+```bash
+git clone https://github.com/wcx12/HLPP-SKILL.git
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+cp -R HLPP-SKILL/skills/structuring-top-down-communication "${CODEX_HOME:-$HOME/.codex}/skills/"
+```
+
+安装后请开启一个新的 Codex 任务，让 Codex 重新发现技能。
+
+## 使用方法
+
+显式调用技能：
+
+```text
+使用 $structuring-top-down-communication 重写下面这份周报。
+```
+
+也可以提供更具体的要求：
+
+```text
+使用 $structuring-top-down-communication 把下面的项目进展改成面向管理层的汇报。
+要求结论先行，补齐目标、关键动作、交付节点和数据收益；缺失数据不要编造，请标记待补。
+```
+
+适合处理：
+
+- 周报、月报和项目进展同步；
+- 向上汇报和管理层简报；
+- 业务方案、复盘和分析报告；
+- 需要突出路线选择、量化结果与后续计划的材料。
+
+该技能会优先使用“结论 → 论据 → 细节”的结构，并按“核心目标 → 对应大动作 → 交付时间点 → 数据收益”组织内容。原始信息不足时，它会使用 `【待补：指标/基准/时间】`，不会擅自编造数据。
+
+## 仓库结构
+
+```text
+skills/
+└── <skill-name>/
+    ├── SKILL.md
+    └── agents/
+        └── openai.yaml
+```
+
+新增技能时，请为其建立独立目录，并保证目录名与 `SKILL.md` frontmatter 中的 `name` 一致。
+
+## 贡献
+
+欢迎通过 Issue 或 Pull Request 提交新技能、改进现有规则或补充使用示例。提交前请确保：
+
+- `SKILL.md` 包含有效的 `name` 和 `description`；
+- 技能目录名与 `name` 一致；
+- 对经验方法、原创框架和外部资料保留清晰的来源与致谢；
+- 不提交密码、令牌、个人隐私或公司敏感信息。
+
+## License
+
+[MIT](./LICENSE)
