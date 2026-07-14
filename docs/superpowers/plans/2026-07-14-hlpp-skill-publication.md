@@ -17,7 +17,7 @@
 - Verify absent: `LICENSE`
 - Verify absent: `skills/structuring-top-down-communication/SKILL.md`
 
-- [ ] **Step 1: Run the pre-publication assertion**
+- [x] **Step 1: Run the pre-publication assertion**
 
 Run a PowerShell assertion that requires the README, license, published skill, attribution, installation instructions, and invocation example.
 
@@ -29,11 +29,11 @@ Expected: FAIL because the publication files do not exist yet.
 - Create: `skills/structuring-top-down-communication/SKILL.md`
 - Create: `skills/structuring-top-down-communication/agents/openai.yaml`
 
-- [ ] **Step 1: Copy the validated local skill**
+- [x] **Step 1: Copy the validated local skill**
 
 Copy both source files from `C:\Users\10627\.codex\skills\structuring-top-down-communication` while preserving UTF-8 encoding.
 
-- [ ] **Step 2: Add attribution**
+- [x] **Step 2: Add attribution**
 
 Append this section to the published `SKILL.md` only:
 
@@ -43,7 +43,7 @@ Append this section to the published `SKILL.md` only:
 Top-Down 业务表达 SKILL 的核心方法框架源自钰渟姐在业务汇报与信息同步中的实践经验，经结构化整理后形成可复用的 Codex 技能。
 ```
 
-- [ ] **Step 3: Validate the copied skill**
+- [x] **Step 3: Validate the copied skill**
 
 Run:
 
@@ -54,7 +54,7 @@ python C:\Users\10627\.codex\skills\.system\skill-creator\scripts\quick_validate
 
 Expected: `Skill is valid!`
 
-- [ ] **Step 4: Commit the published skill**
+- [x] **Step 4: Commit the published skill**
 
 ```powershell
 git add skills/structuring-top-down-communication
@@ -67,15 +67,15 @@ git commit -m "Add Top-Down communication skill"
 - Create: `README.md`
 - Create: `LICENSE`
 
-- [ ] **Step 1: Write README**
+- [x] **Step 1: Write README**
 
 Include the repository purpose, extensible folder convention, available-skills table, attribution, `$skill-installer` GitHub URL, manual installation steps for Windows/macOS/Linux, explicit invocation, example prompts, behavior notes, and contribution guidance.
 
-- [ ] **Step 2: Add MIT License**
+- [x] **Step 2: Add MIT License**
 
 Use the standard MIT License with copyright year `2026` and holder `wcx12`.
 
-- [ ] **Step 3: Run repository assertions**
+- [x] **Step 3: Run repository assertions**
 
 Verify:
 
@@ -88,7 +88,7 @@ Verify:
 
 Expected: all assertions pass.
 
-- [ ] **Step 4: Commit documentation**
+- [x] **Step 4: Commit documentation**
 
 ```powershell
 git add README.md LICENSE docs/superpowers/plans/2026-07-14-hlpp-skill-publication.md
@@ -100,11 +100,11 @@ git commit -m "Document installation and usage"
 **Files:**
 - No new local files
 
-- [ ] **Step 1: Review publication scope**
+- [x] **Step 1: Review publication scope**
 
 Run `git status -sb`, `git log --oneline`, and inspect the complete tracked file list. Confirm there are no unrelated files.
 
-- [ ] **Step 2: Create and push the public repository**
+- [x] **Step 2: Create and push the public repository**
 
 Run:
 
@@ -114,7 +114,7 @@ gh repo create HLPP-SKILL --public --source . --remote origin --push --descripti
 
 Expected: public repository `https://github.com/wcx12/HLPP-SKILL` with `main` pushed.
 
-- [ ] **Step 3: Verify the remote**
+- [x] **Step 3: Verify the remote**
 
 Run `git remote -v`, `git status -sb`, `gh repo view wcx12/HLPP-SKILL`, and inspect the remote file tree through GitHub.
 
