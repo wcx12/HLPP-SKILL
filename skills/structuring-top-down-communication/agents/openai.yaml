@@ -1,0 +1,4 @@
+interface:
+  display_name: "Top-Down 业务表达"
+  short_description: "将周报、汇报、方案和分析重组为结论先行且量化清晰的专业表达"
+  default_prompt: "使用 $structuring-top-down-communication 重写这份业务汇报，使其结论先行、动作清晰并量化结果。"
