@@ -94,13 +94,28 @@ skills/
 
 ## 验证
 
-仓库包含一组不依赖第三方库的回归检查，用于验证技能名称、触发描述、调用配置及关键表达护栏：
+仓库包含不依赖第三方库的静态护栏检查，用于验证 frontmatter、调用配置和关键规则没有被删除、否定或放错位置：
 
 ```bash
+python -m unittest discover -s tests -p "test_*.py" -v
 python tests/validate_structuring_top_down_skill.py
 ```
 
-该检查会覆盖量词保真、模糊阶段名、信息型标题、缺失信息披露、表达强度、绝对/相对变化以及指标观察窗口。发布前还应运行 Codex `skill-creator` 提供的 `quick_validate.py`，并使用真实周报、战略判断和负向指标案例进行前向测试。
+静态检查不能证明模型一定遵守 SKILL。实际行为应按 [前向测试案例](./evals/structuring-top-down-communication.md) 在全新任务中验证。
+
+运行 Codex 官方结构校验时，Windows PowerShell 使用：
+
+```powershell
+$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$env:PYTHONUTF8 = '1'
+python (Join-Path $codexHome 'skills\.system\skill-creator\scripts\quick_validate.py') '.\skills\structuring-top-down-communication'
+```
+
+macOS / Linux 使用：
+
+```bash
+PYTHONUTF8=1 python "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-creator/scripts/quick_validate.py" skills/structuring-top-down-communication
+```
 
 ## License
 
