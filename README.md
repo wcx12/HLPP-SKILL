@@ -92,6 +92,16 @@ skills/
 - 对经验方法、原创框架和外部资料保留清晰的来源与致谢；
 - 不提交密码、令牌、个人隐私或公司敏感信息。
 
+## 验证
+
+仓库包含一组不依赖第三方库的回归检查，用于验证技能名称、触发描述、调用配置及关键表达护栏：
+
+```bash
+python tests/validate_structuring_top_down_skill.py
+```
+
+该检查会覆盖量词保真、模糊阶段名、信息型标题、缺失信息披露、表达强度、绝对/相对变化以及指标观察窗口。发布前还应运行 Codex `skill-creator` 提供的 `quick_validate.py`，并使用真实周报、战略判断和负向指标案例进行前向测试。
+
 ## License
 
 [MIT](./LICENSE)
