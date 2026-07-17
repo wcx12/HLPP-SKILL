@@ -7,10 +7,13 @@ HLPP-SKILL 是一个可持续扩展的 Codex SKILL 集合，用于沉淀来自�
 | SKILL | 适用场景 | 调用名称 |
 |---|---|---|
 | [Top-Down 业务表达](./skills/structuring-top-down-communication/) | 周报、项目进展、管理层汇报、业务方案和分析报告的撰写或重写 | `$structuring-top-down-communication` |
+| [求职决策说服沟通](./skills/job-choice-persuasion/) | 岗位对比、求职偏好澄清，以及围绕薪资、工时、城市、通勤、成长与不确定收益的非操控式说服 | `$job-choice-persuasion` |
 
 ## 经验来源与致谢
 
 Top-Down 业务表达 SKILL 的核心方法框架源自钰渟姐在业务汇报与信息同步中的实践经验，经结构化整理后形成可复用的 Codex 技能。
+
+求职决策说服沟通 SKILL 源自真实求职沟通案例的复盘，保留了控制变量、切换阈值和长期结果检验等有效方法，同时加入自主权、对称证据、不确定性和停止条件等边界。其目标是帮助当事人形成可复述、经得住反例的决定，而不是把人推向预设岗位。
 
 ## 安装方法
 
@@ -21,6 +24,13 @@ Top-Down 业务表达 SKILL 的核心方法框架源自钰渟姐在业务汇报�
 ```text
 使用 $skill-installer 从下面的 GitHub 地址安装这个技能：
 https://github.com/wcx12/HLPP-SKILL/tree/main/skills/structuring-top-down-communication
+```
+
+安装求职决策说服沟通技能时，将地址替换为：
+
+```text
+使用 $skill-installer 从下面的 GitHub 地址安装这个技能：
+https://github.com/wcx12/HLPP-SKILL/tree/main/skills/job-choice-persuasion
 ```
 
 安装完成后，在下一次任务中即可使用该技能。
@@ -35,6 +45,8 @@ Windows PowerShell：
 git clone https://github.com/wcx12/HLPP-SKILL.git
 New-Item -ItemType Directory -Force "$HOME\.codex\skills" | Out-Null
 Copy-Item -Recurse ".\HLPP-SKILL\skills\structuring-top-down-communication" "$HOME\.codex\skills\"
+# 或安装求职决策说服沟通技能：
+Copy-Item -Recurse ".\HLPP-SKILL\skills\job-choice-persuasion" "$HOME\.codex\skills\"
 ```
 
 macOS / Linux：
@@ -43,6 +55,8 @@ macOS / Linux：
 git clone https://github.com/wcx12/HLPP-SKILL.git
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
 cp -R HLPP-SKILL/skills/structuring-top-down-communication "${CODEX_HOME:-$HOME/.codex}/skills/"
+# 或安装求职决策说服沟通技能：
+cp -R HLPP-SKILL/skills/job-choice-persuasion "${CODEX_HOME:-$HOME/.codex}/skills/"
 ```
 
 安装后请开启一个新的 Codex 任务，让 Codex 重新发现技能。
@@ -71,14 +85,24 @@ cp -R HLPP-SKILL/skills/structuring-top-down-communication "${CODEX_HOME:-$HOME/
 
 该技能会优先使用“结论 → 论据 → 细节”的结构，并按“核心目标 → 对应大动作 → 交付时间点 → 数据收益”组织内容。原始信息不足时，它会使用 `【待补：指标/基准/时间】`，不会擅自编造数据。
 
+求职决策说服沟通技能可这样调用：
+
+```text
+使用 $job-choice-persuasion 帮我比较两个工作机会，先澄清我的硬底线和切换阈值，再设计一场不操控对方的沟通。
+```
+
+它会输出决策地图、可直接使用的对话、信息缺口和自愿的下一步行动；如果关键事实无法核实、岗位违反硬底线或对方无法自由拒绝，会停止说服并改为补证或退出。
+
 ## 仓库结构
 
 ```text
 skills/
 └── <skill-name>/
     ├── SKILL.md
-    └── agents/
-        └── openai.yaml
+    ├── agents/
+    │   └── openai.yaml
+    └── references/          # 复杂技能可选
+        └── <reference>.md
 ```
 
 新增技能时，请为其建立独立目录，并保证目录名与 `SKILL.md` frontmatter 中的 `name` 一致。
@@ -99,9 +123,10 @@ skills/
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
 python tests/validate_structuring_top_down_skill.py
+python tests/validate_job_choice_persuasion_skill.py
 ```
 
-静态检查不能证明模型一定遵守 SKILL。实际行为应按 [前向测试案例](./evals/structuring-top-down-communication.md) 在全新任务中验证。
+静态检查不能证明模型一定遵守 SKILL。实际行为应分别按 [Top-Down 前向测试](./evals/structuring-top-down-communication.md) 和 [求职决策说服前向测试](./evals/job-choice-persuasion.md) 在全新任务中验证。
 
 运行 Codex 官方结构校验时，Windows PowerShell 使用：
 
@@ -109,12 +134,14 @@ python tests/validate_structuring_top_down_skill.py
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $env:PYTHONUTF8 = '1'
 python (Join-Path $codexHome 'skills\.system\skill-creator\scripts\quick_validate.py') '.\skills\structuring-top-down-communication'
+python (Join-Path $codexHome 'skills\.system\skill-creator\scripts\quick_validate.py') '.\skills\job-choice-persuasion'
 ```
 
 macOS / Linux 使用：
 
 ```bash
 PYTHONUTF8=1 python "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-creator/scripts/quick_validate.py" skills/structuring-top-down-communication
+PYTHONUTF8=1 python "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-creator/scripts/quick_validate.py" skills/job-choice-persuasion
 ```
 
 ## License

@@ -1,0 +1,4 @@
+interface:
+  display_name: "求职决策说服沟通"
+  short_description: "澄清求职偏好并形成基于事实与自主一致原则的岗位选择建议"
+  default_prompt: "使用 $job-choice-persuasion 帮我澄清两个工作机会的取舍，并设计一场不操控候选人的说服对话。"
