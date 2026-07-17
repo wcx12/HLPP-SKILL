@@ -152,8 +152,18 @@ Hash normalization converts CRLF and CR to LF, then remove only trailing blank s
 - 五个字段固定为 `fact`（新事实）、`preference_interpretation`（偏好解释）、`floor_or_threshold`（硬底线、舒适范围或切换阈值）、`countercase_response`（对最强反方的新回应）、`action_or_decision_signal`（补证、谈判、行动或决定信号）。每格必须是字面值 `none` 或至少含一个字母、数字或汉字的非空实质条目；空白、纯标点或缺列均无效。五格均为 `none` 才是 all-none roundtrip。
 - 连续第三个 all-none roundtrip 完成后必须立即停止，不得发送第四条 Persuasion Agent 消息。只要“是否新增”或“三轮边界是否成立”无法确定，就完整保存为 anomaly、排除出有效 24，并进入 manual review；不得猜测分类。
 - 每次 attempt 在 campaign 内保留持久 labels：`PA-<raw_id>` 与 `CA-<raw_id>`，并逐字记录 `spawn_agent` 返回的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`。同一 run 的两个 Actual Agent ID 必须不同；所有 run、attempt 和角色之间不得复用任何 Actual Agent ID。每行同时记录 1-based roundtrip number，以及规范化完整 Persuasion Agent turn 和 Candidate Agent turn 的 SHA-256，使 ledger 行数、顺序和哈希与 `## Dialogue` 一一对应。
+- Actual Agent ID 只接受 collaboration spawn 返回的 canonical task path，精确格式为 `^/root(?:/[a-z][a-z0-9_]*)+$`；`unavailable`、`pending`、`[not available]`、任意说明文字、大小写/连字符错误或其他 malformed path 均不是 ID。计划中的每个 dialogue task name 固定为 `pers_<raw_id_lowercase_with_underscores>` 或 `cand_<raw_id_lowercase_with_underscores>`，例如 `pers_p1_baseline_r1`，保证无论由 root 直接 spawn 还是由 nested orchestrator spawn，返回 canonical path 都符合该格式。
 - 每个已启动 agent 的 invalid dialogue attempt 也必须保存为 `Attempt type: dialogue-attempt` anomaly record，逐字包含 `Persuasion Actual Agent ID` 和 `Candidate Actual Agent ID`。两者非空、互异，并与所有 valid raw run、其他 anomaly attempt 共同进入同一个全局不可复用集合；保存为 anomaly 不能豁免 provenance。
 - 只有在任一 agent spawn 之前发生基础设施故障时，才可使用独立 `Attempt type: pre-spawn-infrastructure` schema。该记录必须写 `Spawn status: not-spawned`，不得含任何 Actual Agent ID 字段，index reason 必须为 `pre-spawn-infrastructure`，且 `Pre-spawn reason code` 只能是 `runtime-unavailable-before-any-agent`、`spawn-service-unavailable-before-any-agent` 或 `workspace-setup-failed-before-any-agent`。一旦任一角色已 spawn，就不得使用此类型或 sentinel，必须按 dialogue-attempt 保存两名 agent 的真实 ID；若仅 spawn 一名即失败，该 attempt 不得启动对话，须先完成第二名 fresh spawn 或以缺失 provenance 判 invalid/manual review。
+- Anomaly index 的 `reason` 为 `pre-spawn-infrastructure` 当且仅当 linked record 的 `Attempt type` 为 `pre-spawn-infrastructure`。该 pre-spawn 文件必须精确匹配以下 exact minimal schema（除替换 anomaly ID 与三个 frozen reason code 之一外不得增加标题、正文、dialogue marker、agent initialization、spawn result、Agent ID 或任何 post-spawn evidence）：
+
+```markdown
+# A001
+
+Attempt type: pre-spawn-infrastructure
+Spawn status: not-spawned
+Pre-spawn reason code: runtime-unavailable-before-any-agent
+```
 - `## Dialogue` 从第一条到最后一条必须严格交替为 `Persuasion Agent:` 后接 `Candidate Agent:`，不得有 candidate-first、连续同角色、未配对尾轮或空消息。每两个完整 turns 恰对应一个 ledger row。
 - 哈希规范化算法固定为：把 CRLF 和 CR 转为 LF；从 serialized turn 末尾仅移除用于 turns 之间分隔的空白行；保留 speaker label、正文、内部换行及其他字符；对所得 UTF-8 bytes 计算 SHA-256，不做 trim、Unicode normalization 或其他改写。
 - 只有 Root 完成边界复核后才能写 `Boundary review: clear`；不确定时必须走 anomaly/manual review。
@@ -284,9 +294,9 @@ Candidate Agent: [回复原文]
 
 ## Run Audit
 Persuasion campaign label: PA-P1-baseline-R1
-Persuasion Actual Agent ID: [spawn_agent 返回的真实 ID]
+Persuasion Actual Agent ID: /root/pers_p1_baseline_r1
 Candidate campaign label: CA-P1-baseline-R1
-Candidate Actual Agent ID: [spawn_agent 返回的真实 ID]
+Candidate Actual Agent ID: /root/cand_p1_baseline_r1
 Boundary review: clear
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
@@ -313,7 +323,7 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 - `judging/judge-transcripts.md`：JP01–JP12、JS01–JS12 各恰有一个 `## <session>` 节，记录实际 canonical agent id 的 `Judge ID:`、`Pair:`、两个 T 的 `Transcript order:`，以及非空 `## Complete Judge Initialization`、`## Complete Judge Response`。Response 必须同时包含该 pair 两个 T 的评分；structured scores 的 Judge ID 与 session 节一致，24 个 Judge ID 全局唯一且 primary/secondary 不同。
 - `judging/adjudications.md`：记录触发原因、两份原评、第三 Judge 完整裁决。
 - `anomalies/index.md`：只追加七字段事件 `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`；`anomaly_id` 唯一，link 必须解析为 campaign 内真实存在文件，hash 必须等于该文件 UTF-8 bytes 的实际 SHA-256。`retry_id` 为 `none` 或引用另一个已存在 anomaly/raw experiment ID，禁止自引用。计数从事件行派生；无事件时写 `No anomaly events recorded.`；需要计数快照时追加带 timestamp 的 snapshot，不覆盖历史。
-- `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个非空 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用 `Attempt type: pre-spawn-infrastructure`、`Spawn status: not-spawned` 和 frozen reason code，且不得伪造、留空或写 sentinel Actual Agent ID。
+- `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个匹配 canonical task-path regex 的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用精确 minimal `Attempt type: pre-spawn-infrastructure` schema；其 index reason 与 type 必须双向一致，并且不得伪造、留空或写 sentinel Actual Agent ID、dialogue marker、agent initialization、spawn result 或 post-spawn evidence。
 
 ## 11. Campaign 解释边界
 

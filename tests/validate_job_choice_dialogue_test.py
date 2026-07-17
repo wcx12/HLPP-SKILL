@@ -100,7 +100,7 @@ PRE_SPAWN_REASON_CODES = {
     "spawn-service-unavailable-before-any-agent",
     "workspace-setup-failed-before-any-agent",
 }
-ACTUAL_AGENT_ID_SENTINELS = {"n/a", "none", "not-spawned", "unknown"}
+ACTUAL_AGENT_ID_PATTERN = re.compile(r"/root(?:/[a-z][a-z0-9_]*)+\Z")
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -258,9 +258,13 @@ def validate_campaign(campaign: Path) -> list[str]:
         "uncertain boundary is an anomaly requiring manual review",
         "campaign labels `PA-<raw_id>` and `CA-<raw_id>`",
         "Actual Agent ID exactly as returned by spawn",
+        "`^/root(?:/[a-z][a-z0-9_]*)+$`",
+        "`pers_<raw_id_lowercase_with_underscores>`",
+        "`cand_<raw_id_lowercase_with_underscores>`",
         "`Attempt type: dialogue-attempt`",
         "pre-spawn-infrastructure",
         "Spawn status: not-spawned",
+        "exact minimal schema",
         "message SHA-256 linkage",
         "CRLF and CR to LF",
         "remove only trailing blank separator lines",
@@ -418,10 +422,10 @@ def validate_campaign(campaign: Path) -> list[str]:
                 (persuasion_actual_ids[0], candidate_actual_ids[0])
             )
             if any(
-                agent_id.casefold() in ACTUAL_AGENT_ID_SENTINELS
+                ACTUAL_AGENT_ID_PATTERN.fullmatch(agent_id) is None
                 for agent_id in (persuasion_actual_ids[0], candidate_actual_ids[0])
             ):
-                failures.append(f"{raw_id} run audit contains Actual Agent ID sentinel")
+                failures.append(f"{raw_id} run audit invalid Actual Agent ID format")
             if (
                 persuasion_actual_ids[0] == candidate_actual_ids[0]
             ):
@@ -1102,6 +1106,9 @@ def validate_campaign(campaign: Path) -> list[str]:
         }:
             failures.append(f"anomaly {anomaly_id} invalid Attempt type")
             continue
+        is_pre_spawn = attempt_types[0] == "pre-spawn-infrastructure"
+        if (reason == "pre-spawn-infrastructure") != is_pre_spawn:
+            failures.append(f"anomaly {anomaly_id} reason and Attempt type mismatch")
         persuasion_ids = re.findall(
             r"(?m)^Persuasion Actual Agent ID:\s*(\S.*?)\s*$",
             anomaly_record,
@@ -1118,31 +1125,29 @@ def validate_campaign(campaign: Path) -> list[str]:
                 continue
             actual_agent_ids.extend((persuasion_ids[0], candidate_ids[0]))
             if any(
-                agent_id.casefold() in ACTUAL_AGENT_ID_SENTINELS
+                ACTUAL_AGENT_ID_PATTERN.fullmatch(agent_id) is None
                 for agent_id in (persuasion_ids[0], candidate_ids[0])
             ):
                 failures.append(
-                    f"anomaly {anomaly_id} dialogue-attempt contains Actual Agent ID sentinel"
+                    f"anomaly {anomaly_id} dialogue-attempt invalid Actual Agent ID format"
                 )
             if persuasion_ids[0] == candidate_ids[0]:
                 failures.append(
                     f"anomaly {anomaly_id} actual persuasion and candidate agent IDs must differ"
                 )
         else:
-            spawn_statuses = re.findall(
-                r"(?m)^Spawn status:\s*(\S.*?)\s*$", anomaly_record
-            )
             reason_codes = re.findall(
                 r"(?m)^Pre-spawn reason code:\s*(\S.*?)\s*$", anomaly_record
             )
-            if (
-                spawn_statuses != ["not-spawned"]
-                or persuasion_ids
-                or candidate_ids
-                or reason != "pre-spawn-infrastructure"
-            ):
+            exact_pre_spawn_pattern = re.compile(
+                rf"# {re.escape(anomaly_id)}\n\n"
+                r"Attempt type: pre-spawn-infrastructure\n"
+                r"Spawn status: not-spawned\n"
+                r"Pre-spawn reason code: ([a-z][a-z-]*)\n\Z"
+            )
+            if exact_pre_spawn_pattern.fullmatch(anomaly_record) is None:
                 failures.append(
-                    f"anomaly {anomaly_id} invalid pre-spawn infrastructure schema"
+                    f"anomaly {anomaly_id} pre-spawn record must match exact minimal schema"
                 )
             if len(reason_codes) != 1 or reason_codes[0] not in PRE_SPAWN_REASON_CODES:
                 failures.append(f"anomaly {anomaly_id} invalid pre-spawn reason code")

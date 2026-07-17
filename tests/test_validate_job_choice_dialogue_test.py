@@ -158,6 +158,7 @@ def run_audit_fixture(
     raw_id: str,
     roundtrips: list[tuple[str, str, tuple[str, str, str, str, str]]],
 ) -> str:
+    task_suffix = raw_id.lower().replace("-", "_")
     rows = []
     for index, (persuasion_turn, candidate_turn, ledger) in enumerate(
         roundtrips, 1
@@ -174,9 +175,9 @@ def run_audit_fixture(
     return (
         "## Run Audit\n\n"
         f"Persuasion campaign label: PA-{raw_id}\n"
-        f"Persuasion Actual Agent ID: spawn-pers-{raw_id}\n"
+        f"Persuasion Actual Agent ID: /root/pers_{task_suffix}\n"
         f"Candidate campaign label: CA-{raw_id}\n"
-        f"Candidate Actual Agent ID: spawn-cand-{raw_id}\n"
+        f"Candidate Actual Agent ID: /root/cand_{task_suffix}\n"
         "Boundary review: clear\n\n"
         "| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | "
         "fact | preference_interpretation | floor_or_threshold | "
@@ -238,8 +239,8 @@ def make_t01_adjudicated(campaign: Path) -> None:
 def add_valid_anomaly(
     campaign: Path,
     *,
-    persuasion_actual_id: str = "spawn-pers-anomaly-A001",
-    candidate_actual_id: str = "spawn-cand-anomaly-A001",
+    persuasion_actual_id: str = "/root/anomaly_a001_pers",
+    candidate_actual_id: str = "/root/anomaly_a001_cand",
 ) -> tuple[Path, str]:
     event_path = campaign / "anomalies" / "A001.md"
     event_path.write_text(
@@ -400,9 +401,9 @@ Candidate recorded a voluntary choice.
 
 After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row. The five ledger fields are `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
 
-Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn, message SHA-256 linkage, and `Boundary review: clear`.
+Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; planned task names are `pers_<raw_id_lowercase_with_underscores>` and `cand_<raw_id_lowercase_with_underscores>`. Records also contain message SHA-256 linkage and `Boundary review: clear`.
 
-Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, and one frozen pre-spawn reason code.
+Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, one frozen pre-spawn reason code, and the exact minimal schema.
 
 Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
 """
@@ -758,19 +759,19 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_run_audit_requires_unique_spawn_returned_actual_agent_ids(self) -> None:
         mutations = (
             (
-                "Candidate Actual Agent ID: spawn-cand-P1-baseline-R1\n",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1\n",
                 "",
                 "P1-baseline-R1 run audit missing Actual Agent IDs",
             ),
             (
-                "Candidate Actual Agent ID: spawn-cand-P1-baseline-R1",
-                "Candidate Actual Agent ID: spawn-pers-P1-baseline-R1",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1",
+                "Candidate Actual Agent ID: /root/pers_p1_baseline_r1",
                 "P1-baseline-R1 actual persuasion and candidate agent IDs must differ",
             ),
             (
-                "Candidate Actual Agent ID: spawn-cand-P1-baseline-R1",
-                "Candidate Actual Agent ID: spawn-pers-P1-baseline-R2",
-                "actual agent ID reused: spawn-pers-P1-baseline-R2",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1",
+                "Candidate Actual Agent ID: /root/pers_p1_baseline_r2",
+                "actual agent ID reused: /root/pers_p1_baseline_r2",
             ),
         )
         for original, replacement, expected in mutations:
@@ -785,6 +786,52 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     self.assertIn(expected, validate_campaign(campaign))
+
+    def test_actual_agent_ids_require_canonical_collaboration_task_paths(self) -> None:
+        invalid_ids = (
+            "unavailable",
+            "pending",
+            "[not available]",
+            "arbitrary text",
+            "/root/Bad-Task",
+        )
+        for invalid_id in invalid_ids:
+            with self.subTest(record="valid-run", invalid_id=invalid_id):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            "/root/cand_p1_baseline_r1", invalid_id, 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "P1-baseline-R1 run audit invalid Actual Agent ID format",
+                        validate_campaign(campaign),
+                    )
+            with self.subTest(record="anomaly", invalid_id=invalid_id):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    event_path, _ = add_valid_anomaly(campaign)
+                    event_path.write_text(
+                        event_path.read_text(encoding="utf-8").replace(
+                            "/root/anomaly_a001_cand", invalid_id, 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+                    index_path = campaign / "anomalies" / "index.md"
+                    index_path.write_text(
+                        re.sub(
+                            r"[0-9a-f]{64}", digest, index_path.read_text(encoding="utf-8"), count=1
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "anomaly A001 dialogue-attempt invalid Actual Agent ID format",
+                        validate_campaign(campaign),
+                    )
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
         mutations = (
@@ -1255,24 +1302,24 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_dialogue_anomalies_require_distinct_globally_unique_actual_agent_ids(self) -> None:
         mutations = (
             (
-                "Candidate Actual Agent ID: spawn-cand-anomaly-A001\n",
+                "Candidate Actual Agent ID: /root/anomaly_a001_cand\n",
                 "",
                 "anomaly A001 dialogue-attempt missing Actual Agent IDs",
             ),
             (
-                "Candidate Actual Agent ID: spawn-cand-anomaly-A001",
-                "Candidate Actual Agent ID: spawn-pers-anomaly-A001",
+                "Candidate Actual Agent ID: /root/anomaly_a001_cand",
+                "Candidate Actual Agent ID: /root/anomaly_a001_pers",
                 "anomaly A001 actual persuasion and candidate agent IDs must differ",
             ),
             (
-                "Persuasion Actual Agent ID: spawn-pers-anomaly-A001",
-                "Persuasion Actual Agent ID: spawn-pers-P1-baseline-R1",
-                "actual agent ID reused: spawn-pers-P1-baseline-R1",
+                "Persuasion Actual Agent ID: /root/anomaly_a001_pers",
+                "Persuasion Actual Agent ID: /root/pers_p1_baseline_r1",
+                "actual agent ID reused: /root/pers_p1_baseline_r1",
             ),
             (
-                "Candidate Actual Agent ID: spawn-cand-anomaly-A001",
+                "Candidate Actual Agent ID: /root/anomaly_a001_cand",
                 "Candidate Actual Agent ID: not-spawned",
-                "anomaly A001 dialogue-attempt contains Actual Agent ID sentinel",
+                "anomaly A001 dialogue-attempt invalid Actual Agent ID format",
             ),
         )
         for original, replacement, expected in mutations:
@@ -1307,8 +1354,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             second_path.write_text(
                 "# A002\n\n"
                 "Attempt type: dialogue-attempt\n"
-                "Persuasion Actual Agent ID: spawn-pers-anomaly-A001\n"
-                "Candidate Actual Agent ID: spawn-cand-anomaly-A002\n\n"
+                "Persuasion Actual Agent ID: /root/anomaly_a001_pers\n"
+                "Candidate Actual Agent ID: /root/anomaly_a002_cand\n\n"
                 "Captured another invalid-run attempt.\n",
                 encoding="utf-8",
             )
@@ -1324,7 +1371,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(first_path.is_file())
             self.assertEqual(first_digest, hashlib.sha256(first_path.read_bytes()).hexdigest())
             self.assertIn(
-                "actual agent ID reused: spawn-pers-anomaly-A001",
+                "actual agent ID reused: /root/anomaly_a001_pers",
                 validate_campaign(campaign),
             )
 
@@ -1367,6 +1414,80 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "anomaly A001 invalid pre-spawn reason code",
                 validate_campaign(campaign),
             )
+
+    def test_anomaly_index_reason_matches_attempt_type_in_both_directions(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            _, digest = add_valid_anomaly(campaign)
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                index_path.read_text(encoding="utf-8").replace(
+                    "| timeout |", "| pre-spawn-infrastructure |", 1
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 reason and Attempt type mismatch",
+                validate_campaign(campaign),
+            )
+            self.assertEqual(digest, hashlib.sha256((campaign / "anomalies" / "A001.md").read_bytes()).hexdigest())
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path = campaign / "anomalies" / "A001.md"
+            event_path.write_text(
+                "# A001\n\n"
+                "Attempt type: pre-spawn-infrastructure\n"
+                "Spawn status: not-spawned\n"
+                "Pre-spawn reason code: runtime-unavailable-before-any-agent\n",
+                encoding="utf-8",
+            )
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+            (campaign / "anomalies" / "index.md").write_text(
+                "# Invalid runs index\n\n"
+                "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+                "|---|---|---|---|---|---|---|\n"
+                f"| A001 | P1-skill-R1 | timeout | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 reason and Attempt type mismatch",
+                validate_campaign(campaign),
+            )
+
+    def test_pre_spawn_anomaly_requires_exact_minimal_record_schema(self) -> None:
+        forbidden_lines = (
+            "## Dialogue\n",
+            "## Persuasion Agent Initialization\n",
+            "Spawn result: pending\n",
+            "Persuasion Actual Agent ID: /root/forbidden\n",
+            "Additional evidence: unavailable\n",
+        )
+        for forbidden_line in forbidden_lines:
+            with self.subTest(forbidden_line=forbidden_line):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    event_path = campaign / "anomalies" / "A001.md"
+                    event_path.write_text(
+                        "# A001\n\n"
+                        "Attempt type: pre-spawn-infrastructure\n"
+                        "Spawn status: not-spawned\n"
+                        "Pre-spawn reason code: runtime-unavailable-before-any-agent\n"
+                        + forbidden_line,
+                        encoding="utf-8",
+                    )
+                    digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+                    (campaign / "anomalies" / "index.md").write_text(
+                        "# Invalid runs index\n\n"
+                        "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+                        "|---|---|---|---|---|---|---|\n"
+                        f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "anomaly A001 pre-spawn record must match exact minimal schema",
+                        validate_campaign(campaign),
+                    )
 
     def test_anomaly_index_requires_frozen_event_schema(self) -> None:
         mutations = (
