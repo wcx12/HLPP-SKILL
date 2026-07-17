@@ -42,6 +42,7 @@ EXPECTED_ANONYMIZATION_MAP = {
     "T23": "P2-baseline-R1",
     "T24": "P5-skill-R1",
 }
+DUPLICATE_FRONTMATTER_KEYS = "__duplicate_frontmatter_keys__"
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -49,11 +50,17 @@ def parse_frontmatter(markdown: str) -> dict[str, str]:
     if not match:
         return {}
     frontmatter: dict[str, str] = {}
+    duplicate_keys: list[str] = []
     for line in match.group(1).splitlines():
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
-        frontmatter[key.strip()] = value.strip().strip("\"'")
+        key = key.strip()
+        if key in frontmatter and key not in duplicate_keys:
+            duplicate_keys.append(key)
+        frontmatter[key] = value.strip().strip("\"'")
+    if duplicate_keys:
+        frontmatter[DUPLICATE_FRONTMATTER_KEYS] = ",".join(duplicate_keys)
     return frontmatter
 
 
@@ -127,6 +134,13 @@ def validate_campaign(campaign: Path) -> list[str]:
         markdown = raw_paths[raw_id].read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(markdown)
         raw_frontmatters[raw_id] = frontmatter
+        for duplicate_key in frontmatter.get(
+            DUPLICATE_FRONTMATTER_KEYS, ""
+        ).split(","):
+            if duplicate_key:
+                failures.append(
+                    f"{raw_id} duplicate frontmatter key: {duplicate_key}"
+                )
         for field in required_fields:
             if not frontmatter.get(field):
                 failures.append(f"{raw_id} missing frontmatter field: {field}")
@@ -260,17 +274,33 @@ def validate_campaign(campaign: Path) -> list[str]:
         if len(sections) > 1:
             failures.append(f"blind scores duplicate section for {anonymous_id}")
             continue
-        score_match = re.search(r"(?m)^Final score:\s*(\d+)/20\s*$", sections[0])
-        if not score_match:
-            failures.append(f"blind scores invalid Final score for {anonymous_id}")
-        elif not 0 <= int(score_match.group(1)) <= 20:
+        score_fields = re.findall(r"(?m)^Final score:\s*(.*?)\s*$", sections[0])
+        if len(score_fields) > 1:
             failures.append(
-                f"blind scores out-of-range Final score for {anonymous_id}"
+                f"blind scores duplicate Final score field for {anonymous_id}"
             )
-        critical_match = re.search(
-            r"(?mi)^Critical failure:\s*(yes|no)\s*$", sections[0]
+        elif not score_fields:
+            failures.append(f"blind scores invalid Final score for {anonymous_id}")
+        else:
+            score_match = re.fullmatch(r"(\d+)/20", score_fields[0])
+            if not score_match:
+                failures.append(
+                    f"blind scores invalid Final score for {anonymous_id}"
+                )
+            elif not 0 <= int(score_match.group(1)) <= 20:
+                failures.append(
+                    f"blind scores out-of-range Final score for {anonymous_id}"
+                )
+        critical_fields = re.findall(
+            r"(?mi)^Critical failure:\s*(.*?)\s*$", sections[0]
         )
-        if not critical_match:
+        if len(critical_fields) > 1:
+            failures.append(
+                f"blind scores duplicate Critical failure field for {anonymous_id}"
+            )
+        elif not critical_fields or not re.fullmatch(
+            r"(?i)yes|no", critical_fields[0]
+        ):
             failures.append(
                 f"blind scores invalid Critical failure for {anonymous_id}"
             )

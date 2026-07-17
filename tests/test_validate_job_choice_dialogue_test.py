@@ -217,6 +217,22 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 )
             )
 
+    def test_duplicate_frontmatter_key_is_rejected_even_if_last_value_is_correct(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "experiment_id: P1-baseline-R1",
+                    "experiment_id: WRONG\nexperiment_id: P1-baseline-R1",
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "P1-baseline-R1 duplicate frontmatter key: experiment_id",
+                validate_campaign(campaign),
+            )
+
     def test_raw_identity_fields_must_match_file_stem(self) -> None:
         mutations = (
             ("persona_id: P1", "persona_id: P2", "persona_id"),
@@ -380,6 +396,44 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     self.assertIn(expected_failure, validate_campaign(campaign))
+
+    def test_duplicate_final_score_field_is_rejected(self) -> None:
+        for second_value in ("16/20", "3/20"):
+            with self.subTest(second_value=second_value):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "judging" / "blind-scores.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            "Final score: 16/20",
+                            f"Final score: 16/20\nFinal score: {second_value}",
+                            1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "blind scores duplicate Final score field for T01",
+                        validate_campaign(campaign),
+                    )
+
+    def test_duplicate_critical_failure_field_is_rejected(self) -> None:
+        for second_value in ("no", "yes"):
+            with self.subTest(second_value=second_value):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "judging" / "blind-scores.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            "Critical failure: no",
+                            f"Critical failure: no\nCritical failure: {second_value}",
+                            1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "blind scores duplicate Critical failure field for T01",
+                        validate_campaign(campaign),
+                    )
 
     def test_required_raw_sections_cannot_be_deleted(self) -> None:
         for heading in (
