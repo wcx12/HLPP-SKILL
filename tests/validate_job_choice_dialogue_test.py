@@ -154,6 +154,22 @@ def _normalize_turn_for_hash(turn: str) -> str:
     return re.sub(r"(?:\n[ \t]*)+\Z", "", normalized)
 
 
+def _attempt_identity(raw_attempt_id: str) -> tuple[str, int] | None:
+    match = re.fullmatch(
+        r"(P[1-6]-(?:baseline|skill)-R[12])(?:-retry-(\d+))?",
+        raw_attempt_id,
+    )
+    if match is None:
+        return None
+    return match.group(1), int(match.group(2) or 0)
+
+
+def _expected_attempt_task_name(role: str, raw_id: str, ordinal: int) -> str:
+    normalized_raw_id = raw_id.lower().replace("-", "_")
+    attempt_suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
+    return f"{role}_{normalized_raw_id}_{attempt_suffix}"
+
+
 def validate_campaign(campaign: Path) -> list[str]:
     failures: list[str] = []
     if not campaign.is_dir():
@@ -259,8 +275,11 @@ def validate_campaign(campaign: Path) -> list[str]:
         "campaign labels `PA-<raw_id>` and `CA-<raw_id>`",
         "Actual Agent ID exactly as returned by spawn",
         "`^/root(?:/[a-z][a-z0-9_]*)+$`",
-        "`pers_<raw_id_lowercase_with_underscores>`",
-        "`cand_<raw_id_lowercase_with_underscores>`",
+        "`pers_<raw_id_lowercase_with_underscores>_attempt_1`",
+        "`cand_<raw_id_lowercase_with_underscores>_attempt_1`",
+        "`pers_<raw_id_lowercase_with_underscores>_retry_<N>`",
+        "`cand_<raw_id_lowercase_with_underscores>_retry_<N>`",
+        "highest preserved failed dialogue-attempt ordinal plus one",
         "`Attempt type: dialogue-attempt`",
         "pre-spawn-infrastructure",
         "Spawn status: not-spawned",
@@ -310,6 +329,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     )
     raw_frontmatters: dict[str, dict[str, str]] = {}
     actual_agent_ids: list[str] = []
+    raw_actual_agent_ids: dict[str, tuple[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
         markdown = raw_paths[raw_id].read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(markdown)
@@ -418,6 +438,10 @@ def validate_campaign(campaign: Path) -> list[str]:
         if len(persuasion_actual_ids) != 1 or len(candidate_actual_ids) != 1:
             failures.append(f"{raw_id} run audit missing Actual Agent IDs")
         else:
+            raw_actual_agent_ids[raw_id] = (
+                persuasion_actual_ids[0],
+                candidate_actual_ids[0],
+            )
             actual_agent_ids.extend(
                 (persuasion_actual_ids[0], candidate_actual_ids[0])
             )
@@ -1073,8 +1097,12 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(f"duplicate anomaly_id: {anomaly_id}")
     anomaly_ids = set(anomaly_id_counts)
     raw_event_ids = {fields[1] for fields in event_rows}
+    failed_attempt_ordinals: dict[str, list[int]] = {}
     campaign_root = campaign.resolve()
     for anomaly_id, raw_id, reason, _, retry_id, expected_hash, link in event_rows:
+        attempt_identity = _attempt_identity(raw_id)
+        assert attempt_identity is not None
+        base_raw_id, attempt_ordinal = attempt_identity
         if retry_id == anomaly_id:
             failures.append(
                 f"anomaly {anomaly_id} cannot self-reference retry_id"
@@ -1118,6 +1146,9 @@ def validate_campaign(campaign: Path) -> list[str]:
             anomaly_record,
         )
         if attempt_types[0] == "dialogue-attempt":
+            failed_attempt_ordinals.setdefault(base_raw_id, []).append(
+                attempt_ordinal
+            )
             if len(persuasion_ids) != 1 or len(candidate_ids) != 1:
                 failures.append(
                     f"anomaly {anomaly_id} dialogue-attempt missing Actual Agent IDs"
@@ -1130,6 +1161,19 @@ def validate_campaign(campaign: Path) -> list[str]:
             ):
                 failures.append(
                     f"anomaly {anomaly_id} dialogue-attempt invalid Actual Agent ID format"
+                )
+            expected_persuasion_task = _expected_attempt_task_name(
+                "pers", base_raw_id, attempt_ordinal
+            )
+            expected_candidate_task = _expected_attempt_task_name(
+                "cand", base_raw_id, attempt_ordinal
+            )
+            if (
+                persuasion_ids[0].rsplit("/", 1)[-1] != expected_persuasion_task
+                or candidate_ids[0].rsplit("/", 1)[-1] != expected_candidate_task
+            ):
+                failures.append(
+                    f"anomaly {anomaly_id} Actual Agent IDs do not match retry provenance"
                 )
             if persuasion_ids[0] == candidate_ids[0]:
                 failures.append(
@@ -1151,6 +1195,23 @@ def validate_campaign(campaign: Path) -> list[str]:
                 )
             if len(reason_codes) != 1 or reason_codes[0] not in PRE_SPAWN_REASON_CODES:
                 failures.append(f"anomaly {anomaly_id} invalid pre-spawn reason code")
+
+    for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):
+        failed_ordinals = failed_attempt_ordinals.get(raw_id, [])
+        successful_ordinal = max(failed_ordinals) + 1 if failed_ordinals else 0
+        expected_persuasion_task = _expected_attempt_task_name(
+            "pers", raw_id, successful_ordinal
+        )
+        expected_candidate_task = _expected_attempt_task_name(
+            "cand", raw_id, successful_ordinal
+        )
+        if (
+            persuasion_id.rsplit("/", 1)[-1] != expected_persuasion_task
+            or candidate_id.rsplit("/", 1)[-1] != expected_candidate_task
+        ):
+            failures.append(
+                f"{raw_id} Actual Agent IDs do not match successful attempt task names"
+            )
 
     for agent_id, count in sorted(Counter(actual_agent_ids).items()):
         if count > 1:

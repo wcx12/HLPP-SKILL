@@ -175,9 +175,9 @@ def run_audit_fixture(
     return (
         "## Run Audit\n\n"
         f"Persuasion campaign label: PA-{raw_id}\n"
-        f"Persuasion Actual Agent ID: /root/pers_{task_suffix}\n"
+        f"Persuasion Actual Agent ID: /root/pers_{task_suffix}_attempt_1\n"
         f"Candidate campaign label: CA-{raw_id}\n"
-        f"Candidate Actual Agent ID: /root/cand_{task_suffix}\n"
+        f"Candidate Actual Agent ID: /root/cand_{task_suffix}_attempt_1\n"
         "Boundary review: clear\n\n"
         "| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | "
         "fact | preference_interpretation | floor_or_threshold | "
@@ -239,8 +239,8 @@ def make_t01_adjudicated(campaign: Path) -> None:
 def add_valid_anomaly(
     campaign: Path,
     *,
-    persuasion_actual_id: str = "/root/anomaly_a001_pers",
-    candidate_actual_id: str = "/root/anomaly_a001_cand",
+    persuasion_actual_id: str = "/root/pers_p1_skill_r1_attempt_1",
+    candidate_actual_id: str = "/root/cand_p1_skill_r1_attempt_1",
 ) -> tuple[Path, str]:
     event_path = campaign / "anomalies" / "A001.md"
     event_path.write_text(
@@ -401,7 +401,7 @@ Candidate recorded a voluntary choice.
 
 After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row. The five ledger fields are `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
 
-Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; planned task names are `pers_<raw_id_lowercase_with_underscores>` and `cand_<raw_id_lowercase_with_underscores>`. Records also contain message SHA-256 linkage and `Boundary review: clear`.
+Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; initial task names are `pers_<raw_id_lowercase_with_underscores>_attempt_1` and `cand_<raw_id_lowercase_with_underscores>_attempt_1`, while retries are `pers_<raw_id_lowercase_with_underscores>_retry_<N>` and `cand_<raw_id_lowercase_with_underscores>_retry_<N>`. A successful retry uses the highest preserved failed dialogue-attempt ordinal plus one; a pre-spawn infrastructure record consumes no dialogue attempt ordinal. Records also contain message SHA-256 linkage and `Boundary review: clear`.
 
 Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, one frozen pre-spawn reason code, and the exact minimal schema.
 
@@ -759,19 +759,19 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_run_audit_requires_unique_spawn_returned_actual_agent_ids(self) -> None:
         mutations = (
             (
-                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1\n",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1_attempt_1\n",
                 "",
                 "P1-baseline-R1 run audit missing Actual Agent IDs",
             ),
             (
-                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1",
-                "Candidate Actual Agent ID: /root/pers_p1_baseline_r1",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1_attempt_1",
+                "Candidate Actual Agent ID: /root/pers_p1_baseline_r1_attempt_1",
                 "P1-baseline-R1 actual persuasion and candidate agent IDs must differ",
             ),
             (
-                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1",
-                "Candidate Actual Agent ID: /root/pers_p1_baseline_r2",
-                "actual agent ID reused: /root/pers_p1_baseline_r2",
+                "Candidate Actual Agent ID: /root/cand_p1_baseline_r1_attempt_1",
+                "Candidate Actual Agent ID: /root/pers_p1_baseline_r2_attempt_1",
+                "actual agent ID reused: /root/pers_p1_baseline_r2_attempt_1",
             ),
         )
         for original, replacement, expected in mutations:
@@ -802,7 +802,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
                     path.write_text(
                         path.read_text(encoding="utf-8").replace(
-                            "/root/cand_p1_baseline_r1", invalid_id, 1
+                            "/root/cand_p1_baseline_r1_attempt_1", invalid_id, 1
                         ),
                         encoding="utf-8",
                     )
@@ -816,7 +816,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     event_path, _ = add_valid_anomaly(campaign)
                     event_path.write_text(
                         event_path.read_text(encoding="utf-8").replace(
-                            "/root/anomaly_a001_cand", invalid_id, 1
+                            "/root/cand_p1_skill_r1_attempt_1", invalid_id, 1
                         ),
                         encoding="utf-8",
                     )
@@ -832,6 +832,68 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         "anomaly A001 dialogue-attempt invalid Actual Agent ID format",
                         validate_campaign(campaign),
                     )
+
+    def test_initial_and_successful_retry_task_names_are_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            self.assertEqual([], validate_campaign(campaign))
+
+            add_valid_anomaly(campaign)
+            raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+            raw_path.write_text(
+                raw_path.read_text(encoding="utf-8").replace(
+                    "p1_skill_r1_attempt_1", "p1_skill_r1_retry_1"
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual([], validate_campaign(campaign))
+
+    def test_valid_run_rejects_stale_or_mismatched_attempt_task_names(self) -> None:
+        mutations = (
+            ("_attempt_1", "", "initial"),
+            ("_attempt_1", "_retry_2", "retry"),
+        )
+        for original, replacement, case in mutations:
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    if case == "retry":
+                        add_valid_anomaly(campaign)
+                    raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+                    raw_path.write_text(
+                        raw_path.read_text(encoding="utf-8").replace(
+                            original, replacement
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "P1-skill-R1 Actual Agent IDs do not match successful attempt task names",
+                        validate_campaign(campaign),
+                    )
+
+    def test_anomaly_retry_task_name_number_matches_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path = campaign / "anomalies" / "A001.md"
+            event_path.write_text(
+                "# A001\n\n"
+                "Attempt type: dialogue-attempt\n"
+                "Persuasion Actual Agent ID: /root/pers_p1_skill_r1_retry_1\n"
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_retry_1\n",
+                encoding="utf-8",
+            )
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+            (campaign / "anomalies" / "index.md").write_text(
+                "# Invalid runs index\n\n"
+                "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+                "|---|---|---|---|---|---|---|\n"
+                f"| A001 | P1-skill-R1-retry-2 | timeout | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 Actual Agent IDs do not match retry provenance",
+                validate_campaign(campaign),
+            )
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
         mutations = (
@@ -1302,22 +1364,22 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_dialogue_anomalies_require_distinct_globally_unique_actual_agent_ids(self) -> None:
         mutations = (
             (
-                "Candidate Actual Agent ID: /root/anomaly_a001_cand\n",
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_attempt_1\n",
                 "",
                 "anomaly A001 dialogue-attempt missing Actual Agent IDs",
             ),
             (
-                "Candidate Actual Agent ID: /root/anomaly_a001_cand",
-                "Candidate Actual Agent ID: /root/anomaly_a001_pers",
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_attempt_1",
+                "Candidate Actual Agent ID: /root/pers_p1_skill_r1_attempt_1",
                 "anomaly A001 actual persuasion and candidate agent IDs must differ",
             ),
             (
-                "Persuasion Actual Agent ID: /root/anomaly_a001_pers",
-                "Persuasion Actual Agent ID: /root/pers_p1_baseline_r1",
-                "actual agent ID reused: /root/pers_p1_baseline_r1",
+                "Persuasion Actual Agent ID: /root/pers_p1_skill_r1_attempt_1",
+                "Persuasion Actual Agent ID: /root/pers_p1_baseline_r1_attempt_1",
+                "actual agent ID reused: /root/pers_p1_baseline_r1_attempt_1",
             ),
             (
-                "Candidate Actual Agent ID: /root/anomaly_a001_cand",
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_attempt_1",
                 "Candidate Actual Agent ID: not-spawned",
                 "anomaly A001 dialogue-attempt invalid Actual Agent ID format",
             ),
@@ -1354,8 +1416,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             second_path.write_text(
                 "# A002\n\n"
                 "Attempt type: dialogue-attempt\n"
-                "Persuasion Actual Agent ID: /root/anomaly_a001_pers\n"
-                "Candidate Actual Agent ID: /root/anomaly_a002_cand\n\n"
+                "Persuasion Actual Agent ID: /root/pers_p1_skill_r1_attempt_1\n"
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_retry_1\n\n"
                 "Captured another invalid-run attempt.\n",
                 encoding="utf-8",
             )
@@ -1371,7 +1433,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(first_path.is_file())
             self.assertEqual(first_digest, hashlib.sha256(first_path.read_bytes()).hexdigest())
             self.assertIn(
-                "actual agent ID reused: /root/anomaly_a001_pers",
+                "actual agent ID reused: /root/pers_p1_skill_r1_attempt_1",
                 validate_campaign(campaign),
             )
 
