@@ -279,7 +279,8 @@ def validate_campaign(campaign: Path) -> list[str]:
         "`cand_<raw_id_lowercase_with_underscores>_attempt_1`",
         "`pers_<raw_id_lowercase_with_underscores>_retry_<N>`",
         "`cand_<raw_id_lowercase_with_underscores>_retry_<N>`",
-        "highest preserved failed dialogue-attempt ordinal plus one",
+        "successful retry is ordinal N",
+        "unique and exactly contiguous `0..N-1` in anomaly index order",
         "`Attempt type: dialogue-attempt`",
         "pre-spawn-infrastructure",
         "Spawn status: not-spawned",
@@ -1196,9 +1197,15 @@ def validate_campaign(campaign: Path) -> list[str]:
             if len(reason_codes) != 1 or reason_codes[0] not in PRE_SPAWN_REASON_CODES:
                 failures.append(f"anomaly {anomaly_id} invalid pre-spawn reason code")
 
+    for base_raw_id, ordinals in sorted(failed_attempt_ordinals.items()):
+        if ordinals != list(range(len(ordinals))):
+            failures.append(
+                f"{base_raw_id} failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order"
+            )
+
     for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):
         failed_ordinals = failed_attempt_ordinals.get(raw_id, [])
-        successful_ordinal = max(failed_ordinals) + 1 if failed_ordinals else 0
+        successful_ordinal = len(failed_ordinals)
         expected_persuasion_task = _expected_attempt_task_name(
             "pers", raw_id, successful_ordinal
         )

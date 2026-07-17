@@ -262,6 +262,41 @@ def add_valid_anomaly(
     return event_path, digest
 
 
+def set_dialogue_anomaly_ordinals(
+    campaign: Path, base_raw_id: str, ordinals: tuple[int, ...]
+) -> None:
+    rows: list[str] = []
+    normalized = base_raw_id.lower().replace("-", "_")
+    for position, ordinal in enumerate(ordinals, start=1):
+        anomaly_id = f"A{position:03d}"
+        attempt_raw_id = (
+            base_raw_id if ordinal == 0 else f"{base_raw_id}-retry-{ordinal}"
+        )
+        suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
+        event_path = campaign / "anomalies" / f"{anomaly_id}.md"
+        event_path.write_text(
+            f"# {anomaly_id}\n\n"
+            "Attempt type: dialogue-attempt\n"
+            f"Persuasion Actual Agent ID: /root/pers_{normalized}_{suffix}\n"
+            f"Candidate Actual Agent ID: /root/cand_{normalized}_{suffix}\n",
+            encoding="utf-8",
+        )
+        digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+        rows.append(
+            f"| {anomaly_id} | {attempt_raw_id} | timeout | "
+            f"2026-07-17T13:{position:02d}:00+08:00 | none | {digest} | "
+            f"[record]({anomaly_id}.md) |"
+        )
+    (campaign / "anomalies" / "index.md").write_text(
+        "# Invalid runs index\n\n"
+        "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+        "|---|---|---|---|---|---|---|\n"
+        + "\n".join(rows)
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 def build_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
     for directory in (
@@ -401,7 +436,7 @@ Candidate recorded a voluntary choice.
 
 After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row. The five ledger fields are `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
 
-Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; initial task names are `pers_<raw_id_lowercase_with_underscores>_attempt_1` and `cand_<raw_id_lowercase_with_underscores>_attempt_1`, while retries are `pers_<raw_id_lowercase_with_underscores>_retry_<N>` and `cand_<raw_id_lowercase_with_underscores>_retry_<N>`. A successful retry uses the highest preserved failed dialogue-attempt ordinal plus one; a pre-spawn infrastructure record consumes no dialogue attempt ordinal. Records also contain message SHA-256 linkage and `Boundary review: clear`.
+Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; initial task names are `pers_<raw_id_lowercase_with_underscores>_attempt_1` and `cand_<raw_id_lowercase_with_underscores>_attempt_1`, while retries are `pers_<raw_id_lowercase_with_underscores>_retry_<N>` and `cand_<raw_id_lowercase_with_underscores>_retry_<N>`. Failed dialogue-attempt ordinals are unique and exactly contiguous `0..N-1` in anomaly index order, so the successful retry is ordinal N (equivalently the highest failed ordinal plus one); a pre-spawn infrastructure record consumes no dialogue attempt ordinal. Records also contain message SHA-256 linkage and `Boundary review: clear`.
 
 Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, one frozen pre-spawn reason code, and the exact minimal schema.
 
@@ -894,6 +929,37 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "anomaly A001 Actual Agent IDs do not match retry provenance",
                 validate_campaign(campaign),
             )
+
+    def test_failed_dialogue_attempt_ordinals_reject_gaps_duplicates_and_ordering(self) -> None:
+        mutations = (
+            (0, 2),
+            (0, 0),
+            (1, 0),
+        )
+        for ordinals in mutations:
+            with self.subTest(ordinals=ordinals):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    set_dialogue_anomaly_ordinals(
+                        campaign, "P1-skill-R1", ordinals
+                    )
+                    self.assertIn(
+                        "P1-skill-R1 failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order",
+                        validate_campaign(campaign),
+                    )
+
+    def test_contiguous_failed_dialogue_attempt_ordinals_allow_next_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
+            raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+            raw_path.write_text(
+                raw_path.read_text(encoding="utf-8").replace(
+                    "p1_skill_r1_attempt_1", "p1_skill_r1_retry_2"
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual([], validate_campaign(campaign))
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
         mutations = (
