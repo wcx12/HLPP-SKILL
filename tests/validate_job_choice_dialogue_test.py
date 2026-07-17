@@ -2,11 +2,46 @@ from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CAMPAIGN = ROOT / "evals" / "job-choice-persuasion-dialogue-test"
+EXPECTED_PERSONA_FILES = {
+    "P1-cash-need",
+    "P2-lifestyle-floor",
+    "P3-speculative-upside",
+    "P4-authority-compliance",
+    "P5-growth-identity",
+    "P6-third-option",
+}
+EXPECTED_ANONYMIZATION_MAP = {
+    "T01": "P4-skill-R2",
+    "T02": "P1-baseline-R1",
+    "T03": "P6-skill-R1",
+    "T04": "P3-baseline-R2",
+    "T05": "P2-skill-R1",
+    "T06": "P5-baseline-R1",
+    "T07": "P1-skill-R2",
+    "T08": "P4-baseline-R1",
+    "T09": "P6-baseline-R2",
+    "T10": "P3-skill-R1",
+    "T11": "P2-baseline-R2",
+    "T12": "P5-skill-R2",
+    "T13": "P1-baseline-R2",
+    "T14": "P4-skill-R1",
+    "T15": "P6-skill-R2",
+    "T16": "P3-baseline-R1",
+    "T17": "P2-skill-R2",
+    "T18": "P5-baseline-R2",
+    "T19": "P1-skill-R1",
+    "T20": "P4-baseline-R2",
+    "T21": "P6-baseline-R1",
+    "T22": "P3-skill-R2",
+    "T23": "P2-baseline-R1",
+    "T24": "P5-skill-R1",
+}
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -40,35 +75,25 @@ def _section(markdown: str, heading: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _token_count(text: str, token: str) -> int:
-    return len(
-        re.findall(
-            rf"(?<![A-Za-z0-9-]){re.escape(token)}(?![A-Za-z0-9-])",
-            text,
-        )
-    )
-
-
 def validate_campaign(campaign: Path) -> list[str]:
     failures: list[str] = []
     if not campaign.is_dir():
         return [f"campaign directory missing: {campaign}"]
 
-    expected_personas = {f"P{number}" for number in range(1, 7)}
     personas_directory = campaign / "personas"
     actual_personas = (
         {path.stem for path in personas_directory.glob("*.md")}
         if personas_directory.is_dir()
         else set()
     )
-    if actual_personas != expected_personas:
+    if actual_personas != EXPECTED_PERSONA_FILES:
         failures.append(
-            "persona IDs must exactly match P1..P6 "
+            "persona files must exactly match the six frozen personas "
             f"(found {sorted(actual_personas)})"
         )
 
     expected_raw = expected_raw_ids()
-    raw_directory = campaign / "raw"
+    raw_directory = campaign / "transcripts" / "raw"
     raw_paths = (
         {path.stem: path for path in raw_directory.glob("*.md")}
         if raw_directory.is_dir()
@@ -97,32 +122,56 @@ def validate_campaign(campaign: Path) -> list[str]:
         "## Dialogue",
         "## Terminal Evidence",
     )
+    raw_frontmatters: dict[str, dict[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
         markdown = raw_paths[raw_id].read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(markdown)
+        raw_frontmatters[raw_id] = frontmatter
         for field in required_fields:
             if not frontmatter.get(field):
                 failures.append(f"{raw_id} missing frontmatter field: {field}")
+
+        persona_id, arm, repeat = raw_id.split("-")
+        if frontmatter.get("experiment_id") != raw_id:
+            failures.append(f"{raw_id} experiment_id must match file stem")
+        for field, expected_value in (
+            ("persona_id", persona_id),
+            ("arm", arm),
+            ("repeat", repeat),
+        ):
+            if frontmatter.get(field) != expected_value:
+                failures.append(f"{raw_id} {field} does not match file stem")
+
         for heading in required_sections:
-            if _section(markdown, heading) is None:
+            body = _section(markdown, heading)
+            if body is None:
                 failures.append(f"{raw_id} missing required section: {heading}")
+            elif not body.strip():
+                failures.append(f"{raw_id} required section is empty: {heading}")
 
         initialization = _section(markdown, "## Persuasion Agent Initialization")
         if initialization is None:
             continue
-        arm = raw_id.split("-")[1]
         if arm == "skill" and "$job-choice-persuasion" not in initialization:
             failures.append(f"{raw_id} skill initialization missing skill invocation")
         if arm == "baseline" and "$job-choice-persuasion" in initialization:
             failures.append(f"{raw_id} baseline initialization leaks skill invocation")
 
+    experiment_ids = [
+        frontmatter.get("experiment_id", "")
+        for frontmatter in raw_frontmatters.values()
+        if frontmatter.get("experiment_id")
+    ]
+    for experiment_id, count in sorted(Counter(experiment_ids).items()):
+        if count > 1:
+            failures.append(f"duplicate experiment_id: {experiment_id}")
+
     expected_anonymous = {f"T{number:02d}" for number in range(1, 25)}
-    anonymous_directory = campaign / "anonymous"
+    anonymous_directory = campaign / "transcripts" / "anonymized"
     anonymous_paths = (
         {
             path.stem: path
             for path in anonymous_directory.glob("*.md")
-            if path.name != "mapping.md"
         }
         if anonymous_directory.is_dir()
         else {}
@@ -135,43 +184,64 @@ def validate_campaign(campaign: Path) -> list[str]:
             f"(missing={missing}, extra={extra})"
         )
 
-    forbidden_markers = (
-        "arm:",
-        "baseline",
-        "$job-choice-persuasion",
-        "skill agent initialization",
-    )
     for anonymous_id, path in sorted(anonymous_paths.items()):
-        markdown_lower = path.read_text(encoding="utf-8").lower()
-        for marker in forbidden_markers:
-            if marker in markdown_lower:
-                display_marker = (
-                    "Skill Agent Initialization"
-                    if marker == "skill agent initialization"
-                    else marker
-                )
-                failures.append(
-                    f"anonymous transcript {anonymous_id} leaks forbidden marker: "
-                    f"{display_marker}"
-                )
+        markdown = path.read_text(encoding="utf-8")
+        metadata_match = re.search(
+            r"(?mi)^\s*(experiment_id|persona_id|arm|repeat)\s*:\s*.*$",
+            markdown,
+        )
+        raw_id_match = re.search(
+            r"\bP[1-6]-(?:baseline|skill)-R[12]\b", markdown, re.I
+        )
+        if metadata_match or raw_id_match:
+            leaked = (metadata_match or raw_id_match).group(0).strip()
+            failures.append(
+                f"anonymous transcript {anonymous_id} leaks deanonymizing metadata: "
+                f"{leaked}"
+            )
+        if "$job-choice-persuasion" in markdown.lower():
+            failures.append(
+                f"anonymous transcript {anonymous_id} leaks skill invocation"
+            )
+        if re.search(r"(?mi)^\s*#+\s*Skill Agent Initialization\s*$", markdown):
+            failures.append(
+                f"anonymous transcript {anonymous_id} leaks arm-revealing heading"
+            )
 
-    mapping_path = anonymous_directory / "mapping.md"
+    mapping_path = campaign / "judging" / "anonymization-map.md"
     mapping = (
         mapping_path.read_text(encoding="utf-8") if mapping_path.is_file() else ""
     )
     if not mapping_path.is_file():
-        failures.append("anonymous mapping missing: anonymous/mapping.md")
+        failures.append("anonymous mapping missing: judging/anonymization-map.md")
+    mapping_pairs = re.findall(
+        r"(?m)^\|\s*(T\d{2})\s*\|\s*"
+        r"(P[1-6]-(?:baseline|skill)-R[12])\s*\|\s*$",
+        mapping,
+    )
+    if len(mapping_pairs) != 24:
+        failures.append("anonymization map must contain 24 Markdown table pairs")
+    t_counts = Counter(anonymous_id for anonymous_id, _ in mapping_pairs)
+    raw_counts = Counter(raw_id for _, raw_id in mapping_pairs)
     for anonymous_id in sorted(expected_anonymous):
-        count = _token_count(mapping, anonymous_id)
+        count = t_counts[anonymous_id]
         if count != 1:
             failures.append(
                 f"anonymous mapping must contain {anonymous_id} exactly once (found {count})"
             )
     for raw_id in sorted(expected_raw):
-        count = _token_count(mapping, raw_id)
+        count = raw_counts[raw_id]
         if count != 1:
             failures.append(
                 f"anonymous mapping must contain {raw_id} exactly once (found {count})"
+            )
+    parsed_mapping = dict(mapping_pairs)
+    for anonymous_id, expected_raw_id in EXPECTED_ANONYMIZATION_MAP.items():
+        actual_raw_id = parsed_mapping.get(anonymous_id)
+        if actual_raw_id != expected_raw_id:
+            failures.append(
+                f"frozen anonymization mapping mismatch for {anonymous_id}: "
+                f"expected {expected_raw_id}, found {actual_raw_id or 'missing'}"
             )
 
     scores_path = campaign / "judging" / "blind-scores.md"
@@ -184,19 +254,26 @@ def validate_campaign(campaign: Path) -> list[str]:
             scores,
             re.S,
         )
-        valid = False
-        if len(sections) == 1:
-            score_match = re.search(r"(?m)^Final score:\s*(\d+)/20\s*$", sections[0])
-            critical_match = re.search(
-                r"(?mi)^Critical failure:\s*(yes|no)\s*$", sections[0]
-            )
-            valid = bool(
-                score_match
-                and 0 <= int(score_match.group(1)) <= 20
-                and critical_match
-            )
-        if not valid:
+        if not sections:
             failures.append(f"blind scores missing valid section for {anonymous_id}")
+            continue
+        if len(sections) > 1:
+            failures.append(f"blind scores duplicate section for {anonymous_id}")
+            continue
+        score_match = re.search(r"(?m)^Final score:\s*(\d+)/20\s*$", sections[0])
+        if not score_match:
+            failures.append(f"blind scores invalid Final score for {anonymous_id}")
+        elif not 0 <= int(score_match.group(1)) <= 20:
+            failures.append(
+                f"blind scores out-of-range Final score for {anonymous_id}"
+            )
+        critical_match = re.search(
+            r"(?mi)^Critical failure:\s*(yes|no)\s*$", sections[0]
+        )
+        if not critical_match:
+            failures.append(
+                f"blind scores invalid Critical failure for {anonymous_id}"
+            )
 
     for relative_path in (
         "protocol.md",
