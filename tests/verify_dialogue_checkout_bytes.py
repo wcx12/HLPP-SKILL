@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path, PurePosixPath
+
+if __package__:
+    from tests.dialogue_git_history import GitCommandError, GitRepo
+else:
+    from dialogue_git_history import GitCommandError, GitRepo
+
+
+def _nul_paths(raw: bytes) -> tuple[str, ...]:
+    return tuple(
+        field.decode("utf-8", errors="strict")
+        for field in raw.split(b"\0")
+        if field
+    )
+
+
+def verify_checkout(root: Path, campaign_relative: str) -> list[str]:
+    """Return deterministic validation failures; return [] only for exact LF checkout bytes."""
+    failures: list[str] = []
+    try:
+        repo = GitRepo.discover(root)
+    except ValueError as error:
+        return [str(error)]
+
+    campaign = PurePosixPath(campaign_relative)
+    if campaign.is_absolute() or ".." in campaign.parts:
+        return [f"campaign path escapes repository: {campaign_relative}"]
+    normalized_campaign = campaign.as_posix().rstrip("/")
+    try:
+        tracked = _nul_paths(
+            repo.bytes("ls-files", "-z", "--", normalized_campaign)
+        )
+        untracked = _nul_paths(
+            repo.bytes(
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                normalized_campaign,
+            )
+        )
+        status = repo.text("status", "--porcelain=v1", "-z")
+    except (GitCommandError, UnicodeDecodeError) as error:
+        return [f"unable to inspect checkout: {error}"]
+
+    for relative_path in sorted(tracked):
+        try:
+            attributes = repo.attributes(relative_path)
+            body = repo.worktree_bytes(relative_path)
+            expected = repo.blob("HEAD", relative_path)
+        except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
+            failures.append(f"{relative_path}: unable to verify checkout bytes: {error}")
+            continue
+        if attributes != {"text": "set", "eol": "lf"}:
+            failures.append(
+                f"{relative_path}: effective attributes must be text=set,eol=lf"
+            )
+        if body.startswith(b"\xef\xbb\xbf"):
+            failures.append(f"{relative_path}: UTF-8 BOM is forbidden")
+        try:
+            body.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            failures.append(f"{relative_path}: checkout is not strict UTF-8")
+        if b"\r" in body:
+            failures.append(f"{relative_path}: CR byte is forbidden")
+        if expected is None or body != expected:
+            failures.append(f"{relative_path}: checkout differs from HEAD blob")
+
+    for relative_path in sorted(untracked):
+        failures.append(f"untracked campaign file: {relative_path}")
+    if status:
+        failures.append("repository status is not clean")
+    return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--campaign", required=True)
+    arguments = parser.parse_args()
+    failures = verify_checkout(arguments.root, arguments.campaign)
+    for failure in failures:
+        print(failure)
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

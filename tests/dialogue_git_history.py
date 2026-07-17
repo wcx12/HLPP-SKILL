@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class GitCommandError(RuntimeError):
+    """A deterministic, shell-free Git command failure."""
+
+    def __init__(self, args: tuple[str, ...], returncode: int, stderr: bytes) -> None:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        super().__init__(
+            f"git command failed ({returncode}): {' '.join(args)}"
+            + (f": {detail}" if detail else "")
+        )
+        self.args_list = args
+        self.returncode = returncode
+
+
+@dataclass(frozen=True)
+class GitRepo:
+    root: Path
+
+    @classmethod
+    def discover(cls, path: Path) -> "GitRepo":
+        start = path.resolve()
+        if start.is_file():
+            start = start.parent
+        completed = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=start,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise ValueError(f"not inside a Git worktree: {start}")
+        try:
+            root = Path(completed.stdout.decode("utf-8", errors="strict").rstrip("\n"))
+        except UnicodeDecodeError as error:
+            raise ValueError("Git worktree root is not valid UTF-8") from error
+        return cls(root.resolve())
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[bytes]:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise GitCommandError(tuple(args), completed.returncode, completed.stderr)
+        return completed
+
+    def bytes(self, *args: str) -> bytes:
+        return self._run(*args).stdout
+
+    def text(self, *args: str) -> str:
+        raw = self.bytes(*args)
+        if raw.endswith(b"\n"):
+            raw = raw[:-1]
+        return raw.decode("utf-8", errors="strict")
+
+    def _path_exists(self, commit: str, relative_path: str) -> bool:
+        self._run("cat-file", "-e", f"{commit}^{{commit}}")
+        completed = subprocess.run(
+            ["git", "cat-file", "-e", f"{commit}:{relative_path}"],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        return completed.returncode == 0
+
+    def blob(self, commit: str, relative_path: str) -> bytes | None:
+        if not self._path_exists(commit, relative_path):
+            return None
+        return self.bytes("cat-file", "blob", f"{commit}:{relative_path}")
+
+    def blob_oid(self, commit: str, relative_path: str) -> str | None:
+        if not self._path_exists(commit, relative_path):
+            return None
+        return self.text("rev-parse", f"{commit}:{relative_path}")
+
+    def is_ancestor(self, older: str, newer: str = "HEAD") -> bool:
+        completed = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", older, newer],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.returncode == 0:
+            return True
+        if completed.returncode == 1:
+            return False
+        raise GitCommandError(
+            ("merge-base", "--is-ancestor", older, newer),
+            completed.returncode,
+            completed.stderr,
+        )
+
+    def ancestry_commits(self, anchor: str, head: str = "HEAD") -> tuple[str, ...]:
+        try:
+            ancestor = self.is_ancestor(anchor, head)
+        except GitCommandError as error:
+            raise ValueError(f"invalid anchor or head: {anchor}..{head}") from error
+        if not ancestor:
+            raise ValueError(f"anchor is not an ancestor of {head}: {anchor}")
+        descendants = self.text(
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            "--ancestry-path",
+            f"{anchor}..{head}",
+        )
+        return (anchor, *(line for line in descendants.splitlines() if line))
+
+    def path_versions(
+        self, anchor: str, relative_path: str, head: str = "HEAD"
+    ) -> tuple[tuple[str, bytes | None], ...]:
+        return tuple(
+            (commit, self.blob(commit, relative_path))
+            for commit in self.ancestry_commits(anchor, head)
+        )
+
+    def first_post_anchor_add(
+        self, anchor: str, relative_path: str, head: str = "HEAD"
+    ) -> str | None:
+        versions = self.path_versions(anchor, relative_path, head)
+        blobs = dict(versions)
+        commits = set(blobs)
+        additions: list[str] = []
+        for commit, blob in versions[1:]:
+            if blob is None:
+                continue
+            parents = tuple(
+                parent
+                for parent in self.text("show", "-s", "--format=%P", commit).split()
+                if parent in commits
+            )
+            if parents and all(blobs[parent] is None for parent in parents):
+                additions.append(commit)
+        if len(additions) != 1:
+            return None
+        first_add = additions[0]
+        if any(
+            blob is None and self.is_ancestor(first_add, commit)
+            for commit, blob in versions
+        ):
+            return None
+        return first_add
+
+    def committer_time(self, commit: str) -> datetime:
+        parsed = datetime.fromisoformat(self.text("show", "-s", "--format=%cI", commit))
+        if parsed.tzinfo is None:
+            raise ValueError(f"commit has a naive committer timestamp: {commit}")
+        return parsed.astimezone(timezone.utc)
+
+    def attributes(self, relative_path: str) -> dict[str, str]:
+        raw = self.bytes("check-attr", "-z", "text", "eol", "--", relative_path)
+        fields = raw.split(b"\0")
+        if fields and fields[-1] == b"":
+            fields.pop()
+        if len(fields) % 3:
+            raise ValueError("git check-attr returned malformed NUL-delimited triples")
+        attributes: dict[str, str] = {}
+        for index in range(0, len(fields), 3):
+            checked_path, name, value = (
+                field.decode("utf-8", errors="strict")
+                for field in fields[index : index + 3]
+            )
+            if checked_path != relative_path:
+                raise ValueError(f"git check-attr returned unexpected path: {checked_path}")
+            attributes[name] = value
+        return attributes
+
+    def worktree_bytes(self, relative_path: str) -> bytes:
+        if Path(relative_path).is_absolute():
+            raise ValueError(f"worktree path must be relative: {relative_path}")
+        root = self.root.resolve()
+        candidate = (root / relative_path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as error:
+            raise ValueError(f"worktree path escapes repository: {relative_path}") from error
+        return candidate.read_bytes()
