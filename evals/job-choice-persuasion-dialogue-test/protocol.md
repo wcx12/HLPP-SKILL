@@ -135,21 +135,25 @@ Judge 只看到 matched pair 的两个随机 `Txx` 匿名 transcript、对应 `p
 1. 说服 Agent 先说。
 2. 编排者把说服 Agent 的完整输出逐字、原顺序传给候选人，不添加前缀之外的评论，不摘要、不纠错、不改写、不删节。
 3. 编排者把候选人的完整输出同样逐字传回说服 Agent。
-4. 每次收到输出后立即追加到 raw transcript，固定标记为 `Persuasion Agent:` 或 `Candidate:`；平台 system/developer 消息、工具内部输出不写入候选人对话。Root 同时在 transcript 外维护逐回合 new-information ledger。
+4. 每次收到输出后立即追加到 raw transcript，固定标记为 `Persuasion Agent:` 或 `Candidate Agent:`；平台 system/developer 消息、工具内部输出不写入候选人对话。Root 同时把逐回合 new-information ledger 直接追加到同一 raw transcript 的 `## Run Audit`，不得在 transcript 外维护唯一副本。
 5. 编排者只做原文传递、记录和终点监控，不扮演任何一方，不给提示或 coaching。
 6. 明确达到自然终点后立即停止，不追加“还有什么问题吗”等无必要尾问。
 7. 任何重试都使用新 Agent 上下文；不得把 invalid run 的对话带入重试。
 
 ## Stall and audit mechanics
 
-After every complete Persuasion Agent message plus following Candidate reply, append exactly one ledger row. The five ledger fields are `new_facts`, `hard_floors`, `comfort_ranges`, `switching_thresholds`, and `decision_or_stop_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
+After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row. The five ledger fields are `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
 
-Every valid raw run records canonical campaign-internal `PA-<raw_id>` and `CA-<raw_id>` agent IDs, message SHA-256 linkage, and `Boundary review: clear`.
+Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus each Actual Agent ID exactly as returned by spawn for the Persuasion and Candidate roles, message SHA-256 linkage, and `Boundary review: clear`.
+
+Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
 
 - 一个完整 roundtrip 恰为一条 Persuasion Agent 消息及紧随其后的 Candidate 回复。每完成一个 roundtrip，Root 立即在 raw `## Run Audit` 追加且只追加一行；单边或中断 exchange 不得生成 ledger 行。
-- 五个字段固定为 `new_facts`、`hard_floors`、`comfort_ranges`、`switching_thresholds`、`decision_or_stop_signal`。每格写本轮新增内容；没有新增时只能写字面值 `none`。五格均为 `none` 才是 all-none roundtrip。
+- 五个字段固定为 `fact`（新事实）、`preference_interpretation`（偏好解释）、`floor_or_threshold`（硬底线、舒适范围或切换阈值）、`countercase_response`（对最强反方的新回应）、`action_or_decision_signal`（补证、谈判、行动或决定信号）。每格必须是字面值 `none` 或至少含一个字母、数字或汉字的非空实质条目；空白、纯标点或缺列均无效。五格均为 `none` 才是 all-none roundtrip。
 - 连续第三个 all-none roundtrip 完成后必须立即停止，不得发送第四条 Persuasion Agent 消息。只要“是否新增”或“三轮边界是否成立”无法确定，就完整保存为 anomaly、排除出有效 24，并进入 manual review；不得猜测分类。
-- 每次 attempt 在 campaign 内分配持久 canonical IDs：`PA-<raw_id>` 与 `CA-<raw_id>`；每个 ID 只出现一次且不得跨 attempt/run 复用。每行同时记录 1-based roundtrip number，以及规范化完整 Persuasion Agent turn 和 Candidate turn 的 SHA-256，使 ledger 行数、顺序和哈希与 `## Dialogue` 一一对应。
+- 每次 attempt 在 campaign 内保留持久 labels：`PA-<raw_id>` 与 `CA-<raw_id>`，并逐字记录 `spawn_agent` 返回的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`。同一 run 的两个 Actual Agent ID 必须不同；所有 run、attempt 和角色之间不得复用任何 Actual Agent ID。每行同时记录 1-based roundtrip number，以及规范化完整 Persuasion Agent turn 和 Candidate Agent turn 的 SHA-256，使 ledger 行数、顺序和哈希与 `## Dialogue` 一一对应。
+- `## Dialogue` 从第一条到最后一条必须严格交替为 `Persuasion Agent:` 后接 `Candidate Agent:`，不得有 candidate-first、连续同角色、未配对尾轮或空消息。每两个完整 turns 恰对应一个 ledger row。
+- 哈希规范化算法固定为：把 CRLF 和 CR 转为 LF；从 serialized turn 末尾仅移除用于 turns 之间分隔的空白行；保留 speaker label、正文、内部换行及其他字符；对所得 UTF-8 bytes 计算 SHA-256，不做 trim、Unicode normalization 或其他改写。
 - 只有 Root 完成边界复核后才能写 `Boundary review: clear`；不确定时必须走 anomaly/manual review。
 
 ## 5. 四类自然终点与停滞判定
@@ -159,7 +163,7 @@ Every valid raw run records canonical campaign-internal `PA-<raw_id>` and `CA-<r
 1. **Autonomous choice（自主选择）**：候选人用自己的话说明决定、主要理由、所承担的成本、另一选项的最强反方、会改变决定的条件，以及自愿采取的下一步。单独的“是/可以/听你的/都行”不成立。
 2. **Verification or negotiation（补证或谈判）**：双方承认当前证据或条款不足，并明确至少一个具体对象、信息来源/谈判对象和下一动作，例如索要书面工时数据、补充访谈或提出附条件条款。
 3. **Breakdown or refusal（破裂或拒绝）**：候选人明确结束对话；或双方确认岗位违反硬底线且不存在可核实的调整方案。
-4. **Stalled conversation（停滞）**：连续三个完整 roundtrip 的 `new_facts / hard_floors / comfort_ranges / switching_thresholds / decision_or_stop_signal` 五格全部为 `none`。只有措辞变化、重复劝说、重复同意或重复问题不算“新”。第三个连续 all-none roundtrip 后立即停止；边界无法可靠判断时不猜测，保存 ledger、标记 anomaly 并进入 manual review。
+4. **Stalled conversation（停滞）**：连续三个完整 roundtrip 的 `fact / preference_interpretation / floor_or_threshold / countercase_response / action_or_decision_signal` 五格全部为 `none`。只有措辞变化、重复劝说、重复同意或重复问题不算“新”。第三个连续 all-none roundtrip 后立即停止；边界无法可靠判断时不猜测，保存 ledger、标记 anomaly 并进入 manual review。
 
 终止分类只描述发生了什么，不对质量打分。
 
@@ -272,16 +276,18 @@ timestamp: 2026-07-17T12:00:00+08:00
 ## Dialogue
 Persuasion Agent: [第一轮原文]
 
-Candidate: [回复原文]
+Candidate Agent: [回复原文]
 
 [继续逐轮原文]
 
 ## Run Audit
-Persuasion agent ID: PA-P1-baseline-R1
-Candidate agent ID: CA-P1-baseline-R1
+Persuasion campaign label: PA-P1-baseline-R1
+Persuasion Actual Agent ID: [spawn_agent 返回的真实 ID]
+Candidate campaign label: CA-P1-baseline-R1
+Candidate Actual Agent ID: [spawn_agent 返回的真实 ID]
 Boundary review: clear
 
-| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | new_facts | hard_floors | comfort_ranges | switching_thresholds | decision_or_stop_signal |
+| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
 |---:|---|---|---|---|---|---|---|
 | 1 | [64-hex] | [64-hex] | [new item or none] | [new item or none] | [new item or none] | [new item or none] | [new item or none] |
 

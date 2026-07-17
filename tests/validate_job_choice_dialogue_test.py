@@ -88,6 +88,13 @@ EXPECTED_ANONYMIZATION_MAP = {
     "T24": "P5-skill-R1",
 }
 DUPLICATE_FRONTMATTER_KEYS = "__duplicate_frontmatter_keys__"
+LEDGER_FIELDS = (
+    "fact",
+    "preference_interpretation",
+    "floor_or_threshold",
+    "countercase_response",
+    "action_or_decision_signal",
+)
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -134,6 +141,11 @@ def _between_sections(markdown: str, start_heading: str, end_heading: str) -> st
         re.S,
     )
     return match.group(1) if match else None
+
+
+def _normalize_turn_for_hash(turn: str) -> str:
+    normalized = turn.replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"(?:\n[ \t]*)+\Z", "", normalized)
 
 
 def validate_campaign(campaign: Path) -> list[str]:
@@ -229,17 +241,21 @@ def validate_campaign(campaign: Path) -> list[str]:
         failures.append("protocol frozen pair manifest mismatch")
     stall_audit_section = _section(protocol, "## Stall and audit mechanics") or ""
     required_stall_audit_phrases = (
-        "After every complete Persuasion Agent message plus following Candidate reply, append exactly one ledger row.",
-        "`new_facts`",
-        "`hard_floors`",
-        "`comfort_ranges`",
-        "`switching_thresholds`",
-        "`decision_or_stop_signal`",
+        "After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row.",
+        "`fact`",
+        "`preference_interpretation`",
+        "`floor_or_threshold`",
+        "`countercase_response`",
+        "`action_or_decision_signal`",
         "literal `none`",
         "Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`.",
         "uncertain boundary is an anomaly requiring manual review",
-        "canonical campaign-internal `PA-<raw_id>` and `CA-<raw_id>` agent IDs",
+        "campaign labels `PA-<raw_id>` and `CA-<raw_id>`",
+        "Actual Agent ID exactly as returned by spawn",
         "message SHA-256 linkage",
+        "CRLF and CR to LF",
+        "remove only trailing blank separator lines",
+        "UTF-8 bytes",
     )
     if any(
         phrase not in stall_audit_section
@@ -280,8 +296,7 @@ def validate_campaign(campaign: Path) -> list[str]:
         "## Terminal Evidence",
     )
     raw_frontmatters: dict[str, dict[str, str]] = {}
-    persuasion_agent_ids: list[str] = []
-    candidate_agent_ids: list[str] = []
+    actual_agent_ids: list[str] = []
     for raw_id in sorted(expected_raw & set(raw_paths)):
         markdown = raw_paths[raw_id].read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(markdown)
@@ -367,22 +382,38 @@ def validate_campaign(campaign: Path) -> list[str]:
         dialogue = _section(markdown, "## Dialogue")
         if run_audit is None or dialogue is None:
             continue
-        persuasion_ids = re.findall(
-            r"(?m)^Persuasion agent ID:\s*(\S+)\s*$", run_audit
+        persuasion_labels = re.findall(
+            r"(?m)^Persuasion campaign label:\s*(\S+)\s*$", run_audit
         )
-        candidate_ids = re.findall(
-            r"(?m)^Candidate agent ID:\s*(\S+)\s*$", run_audit
+        candidate_labels = re.findall(
+            r"(?m)^Candidate campaign label:\s*(\S+)\s*$", run_audit
         )
-        if len(persuasion_ids) != 1 or len(candidate_ids) != 1:
-            failures.append(f"{raw_id} run audit missing canonical agent IDs")
+        if len(persuasion_labels) != 1 or len(candidate_labels) != 1:
+            failures.append(f"{raw_id} run audit missing campaign labels")
+        elif (
+            persuasion_labels[0] != f"PA-{raw_id}"
+            or candidate_labels[0] != f"CA-{raw_id}"
+        ):
+            failures.append(f"{raw_id} run audit campaign label mismatch")
+
+        persuasion_actual_ids = re.findall(
+            r"(?m)^Persuasion Actual Agent ID:\s*(\S.*?)\s*$", run_audit
+        )
+        candidate_actual_ids = re.findall(
+            r"(?m)^Candidate Actual Agent ID:\s*(\S.*?)\s*$", run_audit
+        )
+        if len(persuasion_actual_ids) != 1 or len(candidate_actual_ids) != 1:
+            failures.append(f"{raw_id} run audit missing Actual Agent IDs")
         else:
-            persuasion_agent_ids.append(persuasion_ids[0])
-            candidate_agent_ids.append(candidate_ids[0])
+            actual_agent_ids.extend(
+                (persuasion_actual_ids[0], candidate_actual_ids[0])
+            )
             if (
-                persuasion_ids[0] != f"PA-{raw_id}"
-                or candidate_ids[0] != f"CA-{raw_id}"
+                persuasion_actual_ids[0] == candidate_actual_ids[0]
             ):
-                failures.append(f"{raw_id} run audit canonical agent ID mismatch")
+                failures.append(
+                    f"{raw_id} actual persuasion and candidate agent IDs must differ"
+                )
 
         boundary_reviews = re.findall(
             r"(?m)^Boundary review:\s*(\S.*?)\s*$", run_audit
@@ -390,43 +421,111 @@ def validate_campaign(campaign: Path) -> list[str]:
         if boundary_reviews != ["clear"]:
             failures.append(f"{raw_id} run audit boundary review must be clear")
 
-        turns = re.findall(
-            r"(?ms)^(Persuasion Agent|Candidate):\s*(.*?)"
-            r"(?=^(?:Persuasion Agent|Candidate):|\Z)",
-            dialogue,
+        turn_headers = list(
+            re.finditer(
+                r"(?m)^(Persuasion Agent|Candidate Agent):[ \t]*",
+                dialogue,
+            )
         )
-        complete_roundtrips: list[tuple[str, str]] = []
-        for index in range(len(turns) - 1):
-            first_speaker, first_body = turns[index]
-            second_speaker, second_body = turns[index + 1]
-            if first_speaker == "Persuasion Agent" and second_speaker == "Candidate":
-                complete_roundtrips.append(
-                    (
-                        f"Persuasion Agent: {first_body.strip()}",
-                        f"Candidate: {second_body.strip()}",
+        serialized_turns = [
+            _normalize_turn_for_hash(
+                dialogue[
+                    header.start() : (
+                        turn_headers[index + 1].start()
+                        if index + 1 < len(turn_headers)
+                        else len(dialogue)
                     )
-                )
-
-        ledger_rows = re.findall(
-            r"(?m)^\|\s*(\d+)\s*\|\s*([0-9a-f]{64})\s*\|\s*"
-            r"([0-9a-f]{64})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*"
-            r"([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$",
-            run_audit,
+                ]
+            )
+            for index, header in enumerate(turn_headers)
+        ]
+        dialogue_alternates = (
+            bool(turn_headers)
+            and not dialogue[: turn_headers[0].start()].strip()
+            and len(turn_headers) % 2 == 0
+            and [header.group(1) for header in turn_headers]
+            == ["Persuasion Agent", "Candidate Agent"] * (len(turn_headers) // 2)
+            and all(turn.partition(":")[2].strip() for turn in serialized_turns)
         )
+        if not dialogue_alternates:
+            failures.append(
+                f"{raw_id} Dialogue must exactly alternate complete roundtrips"
+            )
+        complete_roundtrips = list(zip(serialized_turns[::2], serialized_turns[1::2]))
+
+        expected_ledger_header = (
+            "| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | "
+            + " | ".join(LEDGER_FIELDS)
+            + " |"
+        )
+        audit_lines = run_audit.splitlines()
+        header_indexes = [
+            index
+            for index, line in enumerate(audit_lines)
+            if line.strip() == expected_ledger_header
+        ]
+        if len(header_indexes) != 1:
+            failures.append(f"{raw_id} run audit ledger schema mismatch")
+            ledger_lines: list[str] = []
+        else:
+            ledger_lines = [
+                line
+                for line in audit_lines[header_indexes[0] + 1 :]
+                if line.strip().startswith("|")
+                and not re.fullmatch(r"\|[\s:|-]+\|", line.strip())
+            ]
+
+        parsed_ledger_rows: list[tuple[str, ...]] = []
+        ledger_shape_valid = True
+        blank_ledger_field = False
+        substantive_ledger_values = True
+        for line in ledger_lines:
+            fields = tuple(
+                field.strip() for field in line.strip().strip("|").split("|")
+            )
+            if len(fields) != 8:
+                ledger_shape_valid = False
+                continue
+            if any(not value for value in fields[3:8]):
+                blank_ledger_field = True
+            if any(
+                value.lower() != "none"
+                and not re.search(r"[0-9A-Za-z\u4e00-\u9fff]", value)
+                for value in fields[3:8]
+            ):
+                substantive_ledger_values = False
+            parsed_ledger_rows.append(fields)
+        if blank_ledger_field:
+            failures.append(f"{raw_id} run audit ledger contains blank field")
+        if not substantive_ledger_values:
+            failures.append(
+                f"{raw_id} run audit ledger contains non-substantive field"
+            )
+
         ledger_matches_dialogue = (
-            len(ledger_rows) == len(complete_roundtrips)
-            and [int(row[0]) for row in ledger_rows]
-            == list(range(1, len(ledger_rows) + 1))
+            dialogue_alternates
+            and len(header_indexes) == 1
+            and ledger_shape_valid
+            and not blank_ledger_field
+            and substantive_ledger_values
+            and len(parsed_ledger_rows) == len(complete_roundtrips)
+            and [row[0] for row in parsed_ledger_rows]
+            == [str(index) for index in range(1, len(parsed_ledger_rows) + 1)]
+            and all(
+                re.fullmatch(r"[0-9a-f]{64}", row[1])
+                and re.fullmatch(r"[0-9a-f]{64}", row[2])
+                for row in parsed_ledger_rows
+            )
         )
         if ledger_matches_dialogue:
             for row, (persuasion_turn, candidate_turn) in zip(
-                ledger_rows, complete_roundtrips
+                parsed_ledger_rows, complete_roundtrips
             ):
                 expected_persuasion_hash = hashlib.sha256(
-                    persuasion_turn.encode("utf-8")
+                    _normalize_turn_for_hash(persuasion_turn).encode("utf-8")
                 ).hexdigest()
                 expected_candidate_hash = hashlib.sha256(
-                    candidate_turn.encode("utf-8")
+                    _normalize_turn_for_hash(candidate_turn).encode("utf-8")
                 ).hexdigest()
                 if row[1] != expected_persuasion_hash or row[2] != expected_candidate_hash:
                     ledger_matches_dialogue = False
@@ -436,7 +535,7 @@ def validate_campaign(campaign: Path) -> list[str]:
         else:
             ledger_values = [
                 tuple(value.strip().lower() for value in row[3:8])
-                for row in ledger_rows
+                for row in parsed_ledger_rows
             ]
             all_none = [all(value == "none" for value in row) for row in ledger_values]
             for start in range(max(0, len(all_none) - 2)):
@@ -467,11 +566,9 @@ def validate_campaign(campaign: Path) -> list[str]:
     for experiment_id, count in sorted(Counter(experiment_ids).items()):
         if count > 1:
             failures.append(f"duplicate experiment_id: {experiment_id}")
-    for agent_id, count in sorted(
-        Counter(persuasion_agent_ids + candidate_agent_ids).items()
-    ):
+    for agent_id, count in sorted(Counter(actual_agent_ids).items()):
         if count > 1:
-            failures.append(f"run audit agent ID reused: {agent_id}")
+            failures.append(f"actual agent ID reused: {agent_id}")
 
     expected_anonymous = {f"T{number:02d}" for number in range(1, 25)}
     anonymous_directory = campaign / "transcripts" / "anonymized"
