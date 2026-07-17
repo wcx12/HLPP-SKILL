@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.dialogue_git_history import GitCommandError, GitRepo
 from tests.verify_dialogue_checkout_bytes import verify_checkout
@@ -341,6 +342,64 @@ class DialogueGitHistoryTests(unittest.TestCase):
             failures = verify_checkout(root, "campaign")
             self.assertTrue(any("untracked campaign file" in failure for failure in failures))
             self.assertTrue(any("repository status is not clean" in failure for failure in failures))
+
+    def test_checkout_verifier_uses_only_trusted_attribute_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            make_repo(root, autocrlf="true")
+            (root / ".gitattributes").write_bytes(b"campaign/** text eol=lf\n")
+            run_git(root, "add", "--", ".gitattributes")
+            commit_file(
+                root,
+                "campaign/item.md",
+                b"item\n",
+                "trusted attributes",
+                "2026-07-17T01:00:00+00:00",
+            )
+
+            info_attributes = root / ".git" / "info" / "attributes"
+            info_attributes.write_bytes(b"campaign/item.md text eol=lf\n")
+            self.assertTrue(
+                any(
+                    "untrusted Git attribute source" in failure
+                    for failure in verify_checkout(root, "campaign")
+                )
+            )
+            info_attributes.unlink()
+
+            local_attributes = root / ".git" / "local-attributes"
+            local_attributes.write_bytes(b"campaign/** text eol=lf\n")
+            run_git(root, "config", "--local", "core.attributesFile", str(local_attributes))
+            self.assertTrue(
+                any(
+                    "untrusted Git attribute source" in failure
+                    for failure in verify_checkout(root, "campaign")
+                )
+            )
+            run_git(root, "config", "--local", "--unset", "core.attributesFile")
+
+            bad_attributes = root / ".git" / "bad-global-attributes"
+            bad_attributes.write_bytes(b"campaign/** -text\noutside.md -text\n")
+            global_config = root / ".git" / "global.gitconfig"
+            global_config.write_text(
+                "[core]\n"
+                f"\tattributesFile = {bad_attributes.as_posix()}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "GIT_CONFIG_GLOBAL": str(global_config),
+                    "GIT_CONFIG_SYSTEM": str(global_config),
+                },
+                clear=False,
+            ):
+                self.assertEqual([], verify_checkout(root, "campaign"))
+                self.assertEqual(
+                    {"outside.md": {"text": "unspecified", "eol": "unspecified"}},
+                    GitRepo.discover(root).trusted_attributes(("outside.md",)),
+                )
 
 
 if __name__ == "__main__":

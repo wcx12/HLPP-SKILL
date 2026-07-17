@@ -64,15 +64,24 @@ def verify_checkout(root: Path, campaign_relative: str) -> list[str]:
     if not tracked:
         failures.append(f"campaign scope has zero tracked files: {campaign_relative}")
 
+    try:
+        attributes_by_path = repo.trusted_attributes(tuple(sorted(tracked)))
+    except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
+        failures.append(f"unable to read trusted campaign attributes: {error}")
+        attributes_by_path = None
+
     for relative_path in sorted(tracked):
         try:
-            attributes = repo.attributes(relative_path)
             body = repo.worktree_bytes(relative_path)
             expected = repo.blob("HEAD", relative_path)
         except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
             failures.append(f"{relative_path}: unable to verify checkout bytes: {error}")
             continue
-        if attributes != {"text": "set", "eol": "lf"}:
+        if (
+            attributes_by_path is not None
+            and attributes_by_path.get(relative_path)
+            != {"text": "set", "eol": "lf"}
+        ):
             failures.append(
                 f"{relative_path}: effective attributes must be text=set,eol=lf"
             )

@@ -9,6 +9,7 @@ import unittest
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
+from unittest.mock import patch
 
 from tests.validate_job_choice_dialogue_test import (
     CAMPAIGN,
@@ -846,6 +847,18 @@ def commit_valid_fixture(campaign: Path) -> str:
         cwd=repository,
         check=True,
     )
+    (repository / ".fixture-anchor").write_text(
+        "legacy fixture anchor\n", encoding="utf-8", newline="\n"
+    )
+    subprocess.run(["git", "add", "--", ".fixture-anchor"], cwd=repository, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "fixture legacy anchor"],
+        cwd=repository,
+        check=True,
+    )
+    anchor = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
     relative_campaign = campaign.relative_to(repository).as_posix()
     (repository / ".gitattributes").write_text(
         f"{relative_campaign}/** text eol=lf\n",
@@ -854,13 +867,10 @@ def commit_valid_fixture(campaign: Path) -> str:
     )
     subprocess.run(["git", "add", "--", ".gitattributes"], cwd=repository, check=True)
     subprocess.run(
-        ["git", "commit", "-q", "-m", "fixture attribute anchor"],
+        ["git", "commit", "-q", "-m", "fixture attribute prerequisite"],
         cwd=repository,
         check=True,
     )
-    anchor = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
-    ).strip()
     subprocess.run(
         ["git", "add", "--", relative_campaign], cwd=repository, check=True
     )
@@ -1168,6 +1178,177 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertFalse(
                 any("effective attributes" in failure for failure in failures), failures
+            )
+
+    def test_nested_attributes_cannot_be_masked_by_info_attributes(self) -> None:
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    anchor = fixture_anchor(campaign)
+                    repository = campaign.parent
+                    nested = campaign / "personas" / ".gitattributes"
+                    nested.write_text(
+                        "P1-cash-need.md -text\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                    if committed:
+                        subprocess.run(
+                            ["git", "add", "--", nested.relative_to(repository)],
+                            cwd=repository,
+                            check=True,
+                        )
+                        subprocess.run(
+                            ["git", "commit", "-q", "-m", "nested override"],
+                            cwd=repository,
+                            check=True,
+                        )
+                    (repository / ".git" / "info" / "attributes").write_text(
+                        f"{campaign.name}/personas/P1-cash-need.md text eol=lf\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                    failures = validate_campaign(
+                        campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+                    )
+                    self.assertTrue(
+                        any(
+                            "untrusted Git attribute source" in failure
+                            for failure in failures
+                        ),
+                        failures,
+                    )
+
+    def test_repo_local_attributes_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            external = repository / "local-attributes"
+            external.write_text(
+                f"{campaign.name}/** text eol=lf\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            subprocess.run(
+                ["git", "config", "--local", "core.attributesFile", str(external)],
+                cwd=repository,
+                check=True,
+            )
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("untrusted Git attribute source" in failure for failure in failures),
+                failures,
+            )
+
+    def test_global_attribute_configuration_is_excluded_from_trusted_query(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            campaign = build_valid_fixture(root / "fixture")
+            anchor = fixture_anchor(campaign)
+            bad_attributes = root / "bad-global-attributes"
+            bad_attributes.write_text(
+                f"{campaign.name}/** -text\n", encoding="utf-8", newline="\n"
+            )
+            global_config = root / "global.gitconfig"
+            global_config.write_text(
+                "[core]\n"
+                f"\tattributesFile = {bad_attributes.as_posix()}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            with patch.dict(
+                "os.environ", {"GIT_CONFIG_GLOBAL": str(global_config)}, clear=False
+            ):
+                self.assertEqual(
+                    [],
+                    validate_campaign(
+                        campaign,
+                        ValidationPhase.PRECOMMIT,
+                        legacy_anchor=anchor,
+                    ),
+                )
+
+    def test_root_attributes_history_is_immutable_after_first_add(self) -> None:
+        mutations = ("delete-readd", "change-revert", "absence")
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    anchor = fixture_anchor(campaign)
+                    repository = campaign.parent
+                    attributes = repository / ".gitattributes"
+                    original = attributes.read_bytes()
+                    if mutation in {"delete-readd", "absence"}:
+                        attributes.unlink()
+                        subprocess.run(
+                            ["git", "add", "--", ".gitattributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                        subprocess.run(
+                            ["git", "commit", "-q", "-m", "remove attributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                    else:
+                        attributes.write_bytes(original + b"# changed\n")
+                        subprocess.run(
+                            ["git", "add", "--", ".gitattributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                        subprocess.run(
+                            ["git", "commit", "-q", "-m", "change attributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                    if mutation != "absence":
+                        attributes.write_bytes(original)
+                        subprocess.run(
+                            ["git", "add", "--", ".gitattributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                        subprocess.run(
+                            ["git", "commit", "-q", "-m", "restore attributes"],
+                            cwd=repository,
+                            check=True,
+                        )
+                    failures = validate_campaign(
+                        campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+                    )
+                    self.assertTrue(
+                        any(
+                            "root .gitattributes history" in failure
+                            for failure in failures
+                        ),
+                        failures,
+                    )
+
+    def test_normal_root_attributes_history_has_one_post_anchor_add(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            self.assertNotEqual(
+                0,
+                subprocess.run(
+                    ["git", "cat-file", "-e", f"{anchor}:.gitattributes"],
+                    cwd=repository,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                ).returncode,
+            )
+            self.assertEqual(
+                [],
+                validate_campaign(
+                    campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+                ),
             )
 
     def test_cached_fixture_copies_are_isolated(self) -> None:

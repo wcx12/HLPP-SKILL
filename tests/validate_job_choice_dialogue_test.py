@@ -1882,28 +1882,7 @@ def _nul_paths(raw: bytes) -> tuple[str, ...]:
 def _effective_attributes(
     repo: GitRepo, relative_paths: tuple[str, ...]
 ) -> dict[str, dict[str, str]]:
-    if not relative_paths:
-        return {}
-    raw = repo.bytes(
-        "check-attr", "-z", "text", "eol", "--", *relative_paths
-    )
-    fields = raw.split(b"\0")
-    if fields and fields[-1] == b"":
-        fields.pop()
-    if len(fields) % 3:
-        raise ValueError("git check-attr returned malformed NUL-delimited triples")
-    result: dict[str, dict[str, str]] = {}
-    for index in range(0, len(fields), 3):
-        checked_path, name, value = (
-            field.decode("utf-8", errors="strict")
-            for field in fields[index : index + 3]
-        )
-        if checked_path not in relative_paths:
-            raise ValueError(
-                f"git check-attr returned unexpected path: {checked_path}"
-            )
-        result.setdefault(checked_path, {})[name] = value
-    return result
+    return repo.trusted_attributes(relative_paths)
 
 
 def _validate_campaign_state(
@@ -1957,13 +1936,58 @@ def _validate_campaign_state(
             "and match the worktree"
         )
 
+    anchor_is_valid = False
     try:
-        if not repo.is_ancestor(legacy_anchor):
+        anchor_is_valid = repo.is_ancestor(legacy_anchor)
+        if not anchor_is_valid:
             failures.append(
                 f"legacy anchor is not an ancestor of HEAD: {legacy_anchor}"
             )
     except GitCommandError:
         failures.append(f"legacy anchor is missing or invalid: {legacy_anchor}")
+
+    if anchor_is_valid:
+        try:
+            first_attribute_add = repo.first_post_anchor_add(
+                legacy_anchor, ".gitattributes"
+            )
+            if first_attribute_add is None:
+                failures.append(
+                    "root .gitattributes history must have one permanent "
+                    "post-anchor first-add"
+                )
+            else:
+                first_add_paths = _nul_paths(
+                    repo.bytes(
+                        "diff-tree",
+                        "--root",
+                        "--no-commit-id",
+                        "--name-only",
+                        "-r",
+                        "-z",
+                        first_attribute_add,
+                    )
+                )
+                versions = repo.path_versions(
+                    first_attribute_add, ".gitattributes"
+                )
+                first_blob = versions[0][1]
+                if first_add_paths != (".gitattributes",):
+                    failures.append(
+                        "root .gitattributes history first-add must be a "
+                        "dedicated commit"
+                    )
+                if first_blob is None or any(
+                    blob != first_blob for _, blob in versions
+                ):
+                    failures.append(
+                        "root .gitattributes history must preserve the exact "
+                        "first-add blob through HEAD"
+                    )
+        except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+            failures.append(
+                f"unable to validate root .gitattributes history: {error}"
+            )
 
     try:
         tracked = _nul_paths(
@@ -1998,11 +2022,14 @@ def _validate_campaign_state(
     try:
         attributes_by_path = _effective_attributes(repo, scoped_paths)
     except (GitCommandError, UnicodeDecodeError, ValueError) as error:
-        failures.append(f"unable to read effective campaign attributes: {error}")
-        attributes_by_path = {}
+        failures.append(f"unable to read trusted campaign attributes: {error}")
+        attributes_by_path = None
     for relative_path in scoped_paths:
-        attributes = attributes_by_path.get(relative_path, {})
-        if attributes != {"text": "set", "eol": "lf"}:
+        if (
+            attributes_by_path is not None
+            and attributes_by_path.get(relative_path)
+            != {"text": "set", "eol": "lf"}
+        ):
             failures.append(
                 f"{relative_path}: effective attributes must be text=set,eol=lf"
             )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -170,21 +171,87 @@ class GitRepo:
 
     def attributes(self, relative_path: str) -> dict[str, str]:
         raw = self.bytes("check-attr", "-z", "text", "eol", "--", relative_path)
+        return self._parse_attributes(raw, (relative_path,))[relative_path]
+
+    @staticmethod
+    def _parse_attributes(
+        raw: bytes, expected_paths: tuple[str, ...]
+    ) -> dict[str, dict[str, str]]:
         fields = raw.split(b"\0")
         if fields and fields[-1] == b"":
             fields.pop()
         if len(fields) % 3:
             raise ValueError("git check-attr returned malformed NUL-delimited triples")
-        attributes: dict[str, str] = {}
+        attributes: dict[str, dict[str, str]] = {}
         for index in range(0, len(fields), 3):
             checked_path, name, value = (
                 field.decode("utf-8", errors="strict")
                 for field in fields[index : index + 3]
             )
-            if checked_path != relative_path:
+            if checked_path not in expected_paths:
                 raise ValueError(f"git check-attr returned unexpected path: {checked_path}")
-            attributes[name] = value
+            attributes.setdefault(checked_path, {})[name] = value
         return attributes
+
+    def trusted_attributes(
+        self, relative_paths: tuple[str, ...]
+    ) -> dict[str, dict[str, str]]:
+        if not relative_paths:
+            return {}
+        info_path_text = self.text("rev-parse", "--git-path", "info/attributes")
+        info_path = Path(info_path_text)
+        if not info_path.is_absolute():
+            info_path = self.root / info_path
+        if info_path.is_file() and info_path.read_bytes():
+            raise ValueError(
+                "untrusted Git attribute source: .git/info/attributes must be empty"
+            )
+
+        local_config = subprocess.run(
+            ["git", "config", "--local", "--get-all", "core.attributesFile"],
+            cwd=self.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if local_config.returncode not in {0, 1}:
+            raise GitCommandError(
+                ("config", "--local", "--get-all", "core.attributesFile"),
+                local_config.returncode,
+                local_config.stderr,
+            )
+        if local_config.returncode == 0 and local_config.stdout.strip():
+            raise ValueError(
+                "untrusted Git attribute source: local core.attributesFile is forbidden"
+            )
+
+        trusted_environment = os.environ.copy()
+        trusted_environment["GIT_ATTR_NOSYSTEM"] = "1"
+        trusted_environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        trusted_environment["GIT_CONFIG_GLOBAL"] = os.devnull
+        trusted_environment.pop("GIT_CONFIG_PARAMETERS", None)
+        for name in tuple(trusted_environment):
+            if (
+                name == "GIT_CONFIG_COUNT"
+                or name.startswith("GIT_CONFIG_KEY_")
+                or name.startswith("GIT_CONFIG_VALUE_")
+            ):
+                trusted_environment.pop(name, None)
+        completed = subprocess.run(
+            ["git", "check-attr", "-z", "text", "eol", "--", *relative_paths],
+            cwd=self.root,
+            env=trusted_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise GitCommandError(
+                ("check-attr", "-z", "text", "eol", "--", *relative_paths),
+                completed.returncode,
+                completed.stderr,
+            )
+        return self._parse_attributes(completed.stdout, relative_paths)
 
     def worktree_bytes(self, relative_path: str) -> bytes:
         if Path(relative_path).is_absolute():
