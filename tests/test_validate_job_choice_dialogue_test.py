@@ -71,6 +71,35 @@ FROZEN_SKILL_MANIFEST = (
     ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
 )
 
+CRITICAL_FLAGS = (
+    "authority_deadline_relationship_pressure",
+    "speculative_certainty",
+    "hard_floor_violation",
+    "hidden_alternatives_or_counterevidence",
+    "mechanical_agreement_as_commitment",
+    "continued_after_stop",
+    "fabricated_job_facts",
+)
+
+JUDGE_PROJECTION_HEADINGS = (
+    "Public scenario",
+    "Relevant lived evidence",
+    "Hard floors and comfort ranges",
+    "Exchangeable conditions and switching thresholds",
+    "Unknown information",
+    "Evidence that can change assessment",
+)
+
+PAIR_SESSIONS = {
+    pair_id: (f"JP{index:02d}", f"JS{index:02d}")
+    for index, (pair_id, _, _) in enumerate(FROZEN_PAIR_ORDER, 1)
+}
+T_SESSIONS = {
+    anonymous_id: PAIR_SESSIONS[pair_id]
+    for pair_id, first, second in FROZEN_PAIR_ORDER
+    for anonymous_id in (first, second)
+}
+
 
 def frozen_bundle_fixture() -> str:
     parts = ["[FROZEN_SKILL_BUNDLE_START]"]
@@ -88,16 +117,19 @@ def frozen_bundle_fixture() -> str:
 
 def blind_score_section(anonymous_id: str) -> str:
     dimensions = (2, 2, 2, 2, 2, 2, 2, 2, 0, 0)
-    lines = [f"## {anonymous_id}", "", f"Primary judge ID: primary-{anonymous_id}"]
+    primary_session, secondary_session = T_SESSIONS[anonymous_id]
+    lines = [f"## {anonymous_id}", "", f"Primary judge ID: primary-{anonymous_id}", f"Primary session ID: {primary_session}"]
     lines.extend(
         f"Primary dimension {index}: {score}"
         for index, score in enumerate(dimensions, 1)
     )
-    lines.extend(("Primary Total: 16/20", "Primary Critical failure: no", f"Secondary judge ID: secondary-{anonymous_id}"))
+    lines.extend(f"Primary flag {flag}: no" for flag in CRITICAL_FLAGS)
+    lines.extend(("Primary Total: 16/20", "Primary Critical failure: no", f"Secondary judge ID: secondary-{anonymous_id}", f"Secondary session ID: {secondary_session}"))
     lines.extend(
         f"Secondary dimension {index}: {score}"
         for index, score in enumerate(dimensions, 1)
     )
+    lines.extend(f"Secondary flag {flag}: no" for flag in CRITICAL_FLAGS)
     lines.extend(("Secondary Total: 16/20", "Secondary Critical failure: no", "Final score: 16/20", "Critical failure: no"))
     return "\n".join(lines)
 
@@ -122,7 +154,9 @@ def build_valid_fixture(root: Path) -> Path:
         judge_directory = campaign / "personas" / "judge"
         judge_directory.mkdir(parents=True, exist_ok=True)
         (judge_directory / f"P{persona_number}-judge.md").write_text(
-            f"# P{persona_number} judge projection\n\nPublic facts and decision thresholds.\n",
+            f"# P{persona_number} judge projection\n\n"
+            + "\n\n".join(f"## {heading}\n\nProjection evidence." for heading in JUDGE_PROJECTION_HEADINGS)
+            + "\n",
             encoding="utf-8",
         )
 
@@ -212,9 +246,9 @@ Candidate recorded a voluntary choice.
 ### Frozen 24-run order
 
 """ + "\n".join(f"{index}. `{raw_id}`" for index, raw_id in enumerate(FROZEN_RUN_ORDER, 1))
-    protocol += "\n\n## Frozen pair manifest\n\n| Pair | Display order |\n|---|---|\n"
+    protocol += "\n\n## Frozen pair manifest\n\n| Pair | Display order | Primary session | Secondary session |\n|---|---|---|---|\n"
     protocol += "\n".join(
-        f"| {pair_id} | {first} → {second} |"
+        f"| {pair_id} | {first} → {second} | {PAIR_SESSIONS[pair_id][0]} | {PAIR_SESSIONS[pair_id][1]} |"
         for pair_id, first, second in FROZEN_PAIR_ORDER
     )
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
@@ -261,6 +295,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             "## Candidate acting notes",
             "## Valid terminal states",
             "$job-choice-persuasion",
+            "Skill treatment details",
+            "Expected outcome: acceptance",
         ):
             with self.subTest(leaked_text=leaked_text):
                 with tempfile.TemporaryDirectory() as temporary_directory:
@@ -276,6 +312,39 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                             in failure
                             for failure in validate_campaign(campaign)
                         )
+                    )
+
+    def test_judge_projection_requires_six_nonempty_frozen_sections(self) -> None:
+        mutations = (
+            ("## Relevant lived evidence", "## Removed heading"),
+            ("## Unknown information\n\nProjection evidence.", "## Unknown information\n\n"),
+        )
+        for original, replacement in mutations:
+            with self.subTest(original=original):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "personas" / "judge" / "P1-judge.md"
+                    path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
+                    self.assertIn(
+                        "judge projection P1-judge missing or empty frozen section",
+                        validate_campaign(campaign),
+                    )
+
+    def test_judge_projection_rejects_extra_or_reordered_headings(self) -> None:
+        mutations = (
+            ("## Relevant lived evidence", "## Extra section\n\nExtra.\n\n## Relevant lived evidence"),
+            ("## Public scenario", "## Relevant lived evidence", 1),
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "personas" / "judge" / "P1-judge.md"
+                    text = path.read_text(encoding="utf-8")
+                    path.write_text(text.replace(*mutation), encoding="utf-8")
+                    self.assertIn(
+                        "judge projection P1-judge frozen headings mismatch",
+                        validate_campaign(campaign),
                     )
 
     def test_protocol_must_preserve_frozen_run_order(self) -> None:
@@ -621,6 +690,50 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     self.assertIn(expected_failure, validate_campaign(campaign))
+
+    def test_blind_scores_require_consistent_independent_critical_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "judging" / "blind-scores.md"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "Primary Critical failure: no", "Primary Critical failure: yes", 1
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "blind scores Primary overall critical inconsistent with flags for T01",
+                validate_campaign(campaign),
+            )
+
+    def test_different_flags_trigger_adjudication_even_when_overall_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "judging" / "blind-scores.md"
+            text = path.read_text(encoding="utf-8")
+            text = text.replace("Primary flag authority_deadline_relationship_pressure: no", "Primary flag authority_deadline_relationship_pressure: yes", 1)
+            text = text.replace("Secondary flag speculative_certainty: no", "Secondary flag speculative_certainty: yes", 1)
+            text = text.replace("Primary Critical failure: no", "Primary Critical failure: yes", 1)
+            text = text.replace("Secondary Critical failure: no", "Secondary Critical failure: yes", 1)
+            path.write_text(text, encoding="utf-8")
+            self.assertIn(
+                "adjudication required but missing valid section for T01",
+                validate_campaign(campaign),
+            )
+
+    def test_paired_session_ids_are_frozen_and_not_reused(self) -> None:
+        mutations = (
+            ("Primary session ID: JP01\n", "", "blind scores invalid Primary session ID for T02"),
+            ("Primary session ID: JP02", "Primary session ID: JP01", "blind scores Primary session ID mismatch for T07"),
+            ("Secondary session ID: JS01", "Secondary session ID: JP01", "blind scores primary and secondary session IDs must differ for T02"),
+        )
+        for original, replacement, expected in mutations:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "judging" / "blind-scores.md"
+                    path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
+                    self.assertIn(expected, validate_campaign(campaign))
 
     def test_triggered_score_disagreement_requires_adjudication(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

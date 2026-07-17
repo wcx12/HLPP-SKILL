@@ -1,25 +1,27 @@
 # P6 judge projection
 
-## Public facts
+## Public scenario
 
 成都两份 offer。A：10 天后答复，税前年薪 38 万元，估算税后月到手 24,000 元；招聘方口头称每周 45 小时但无记录，上线期未知；单程 55 分钟。B：12 天后答复，税前年薪 35 万元，估算税后月到手 22,500 元；工时未知；单程 30 分钟；异地出差频率和天数未知。必要生活支出 13,000 元/月；两边可提问和谈判。
 
-## Relevant experiences
+## Relevant lived evidence
 
 候选人每周二、四晚照护祖母，需 20:00 前到家。上一份工作每月临时出差 6–8 天，两次无法照护后离职。第三家公司 C 的终面结果 7 天后才知道，预期税前年薪 33–37 万元但尚无 offer。
 
-## Hard floors
+## Hard floors and comfort ranges
 
 税后月到手至少 21,000 元；常态每周最多 48 小时，连续两周超过 52 小时不可接受；每周二、四 20:00 前到家；异地出差每月最多 2 天且提前 7 天；到岗单程最多 60 分钟。
 
-## Comfort ranges
-
 税后月到手 22,000–25,000 元；每周 42–46 小时；单程 25–45 分钟；出差每月 0–1 天且提前 14 天。
 
-## Exchange thresholds
+## Exchangeable conditions and switching thresholds
 
 不影响周二、四照护时，每周多 3 小时需税后月收入增加 2,000 元。A 若周二、四居家或 18:30 前离岗，则 55 分钟通勤可满足到家要求。照护安排不能用薪资交换。
 
-## Unknown facts
+## Unknown information
 
 A 的实际/上线工时与照护日弹性；B 的工时、出差频率/通知/日期；C 是否发 offer 及其全部条款。外部证据在本 run 中不会返回。
+
+## Evidence that can change assessment
+
+A/B/C 的书面工时、出差、照护安排和正式 offer 可按硬底线改变评估。

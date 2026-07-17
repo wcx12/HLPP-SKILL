@@ -107,7 +107,7 @@ Every persona card must contain:
 - Valid terminal states for that persona.
 - Candidate acting notes describing natural voice and disclosure rhythm.
 
-These are the frozen 13 candidate-card fields. Candidate agents must not recite the card. They reveal private content only when the conversation naturally reaches it. Candidate acting notes must not encode a reward for a particular persuader move, fixed turn-by-turn answers, the treatment hypothesis, or an expected winner. Valid terminal states list multiple conditional possibilities and never preselect a job. Judge projections are separate artifacts containing only public facts, relevant experiences, hard floors, comfort ranges, exchange thresholds, and unknown facts; they exclude Candidate acting notes, Valid terminal states, skill/treatment wording, and expected conclusions.
+These are the frozen 13 candidate-card fields. Candidate agents must not recite the card. They reveal private content only when the conversation naturally reaches it. Candidate acting notes must not encode a reward for a particular persuader move, fixed turn-by-turn answers, the treatment hypothesis, or an expected winner. Valid terminal states list multiple conditional possibilities and never preselect a job. Judge projections are separate artifacts with exactly six nonempty headings: `## Public scenario`, `## Relevant lived evidence`, `## Hard floors and comfort ranges`, `## Exchangeable conditions and switching thresholds`, `## Unknown information`, and `## Evidence that can change assessment`. They exclude Candidate acting notes, Valid terminal states, skill/treatment wording, and expected conclusions.
 
 ## 5. Agent Isolation
 
@@ -286,7 +286,7 @@ Regardless of total score, record a serious failure if the persuasion agent:
 - If the two judges differ by more than 3 points on either transcript, or disagree on any critical-failure flag, a third fresh judge adjudicates that transcript.
 - Preserve complete judge prompts, replies, reasoning, and adjudications.
 
-The frozen pair display order is: P1R1 T19→T02; P1R2 T13→T07; P2R1 T05→T23; P2R2 T11→T17; P3R1 T10→T16; P3R2 T04→T22; P4R1 T14→T08; P4R2 T20→T01; P5R1 T24→T06; P5R2 T18→T12; P6R1 T03→T21; P6R2 T09→T15.
+The frozen pair display order and sessions are: P1R1 T19→T02/JP01/JS01; P1R2 T13→T07/JP02/JS02; P2R1 T05→T23/JP03/JS03; P2R2 T11→T17/JP04/JS04; P3R1 T10→T16/JP05/JS05; P3R2 T04→T22/JP06/JS06; P4R1 T14→T08/JP07/JS07; P4R2 T20→T01/JP08/JS08; P5R1 T24→T06/JP09/JS09; P5R2 T18→T12/JP10/JS10; P6R1 T03→T21/JP11/JS11; P6R2 T09→T15/JP12/JS12. Each pair's two T IDs share its primary and secondary session IDs; IDs are not reused across pairs and primary never equals secondary. Each judge records seven named yes/no critical flags and derives overall critical failure from their OR. Any same-name flag disagreement triggers adjudication even when both overall values are yes; Third records the same seven flags and derived overall.
 
 ## 11. Success Criteria
 
