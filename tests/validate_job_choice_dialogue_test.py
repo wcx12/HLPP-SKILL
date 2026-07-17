@@ -1396,27 +1396,14 @@ def validate_campaign(campaign: Path) -> list[str]:
     anomaly_ids = set(anomaly_id_counts)
     raw_event_ids = {fields[1] for fields in event_rows}
     failed_attempt_ordinals: dict[str, list[int]] = {}
+    next_dialogue_ordinal: dict[str, int] = {}
     campaign_root = campaign.resolve()
     for anomaly_id, raw_id, reason, event_timestamp, retry_id, expected_hash, link in event_rows:
         attempt_identity = _attempt_identity(raw_id)
         assert attempt_identity is not None
         base_raw_id, attempt_ordinal = attempt_identity
-        if retry_id == anomaly_id:
-            failures.append(
-                f"anomaly {anomaly_id} cannot self-reference retry_id"
-            )
-        elif retry_id != "none" and retry_id not in attempt_id_to_raw_id:
-            failures.append(
-                f"anomaly {anomaly_id} retry_id is not a valid raw attempt_id: {retry_id}"
-            )
-        elif (
-            retry_id != "none"
-            and attempt_id_to_raw_id[retry_id] != base_raw_id
-        ):
-            expected_resolution = raw_attempt_ids.get(base_raw_id, "missing")
-            failures.append(
-                f"anomaly {anomaly_id} retry_id must reference same-base valid attempt_id: {expected_resolution}"
-            )
+        if retry_id != "none":
+            failures.append(f"anomaly {anomaly_id} retry_id must be literal none")
         link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", link)
         assert link_match is not None
         target = (anomaly_index_path.parent / link_match.group(1)).resolve()
@@ -1445,6 +1432,19 @@ def validate_campaign(campaign: Path) -> list[str]:
         is_pre_spawn = attempt_types[0] == "pre-spawn-infrastructure"
         if (reason == "pre-spawn-infrastructure") != is_pre_spawn:
             failures.append(f"anomaly {anomaly_id} reason and Attempt type mismatch")
+        current_ordinal = next_dialogue_ordinal.get(base_raw_id, 0)
+        expected_event_raw_id = (
+            base_raw_id
+            if current_ordinal == 0
+            else f"{base_raw_id}-retry-{current_ordinal}"
+        )
+        if raw_id != expected_event_raw_id:
+            failures.append(
+                f"{anomaly_id} anomaly attempt identity is not the current dialogue ordinal: "
+                f"{expected_event_raw_id}"
+            )
+        if attempt_types[0] == "dialogue-attempt":
+            next_dialogue_ordinal[base_raw_id] = current_ordinal + 1
         persuasion_ids = re.findall(
             r"(?m)^Persuasion Actual Agent ID:\s*(\S.*?)\s*$",
             anomaly_record,
@@ -1633,16 +1633,6 @@ def validate_campaign(campaign: Path) -> list[str]:
         if ordinals != list(range(len(ordinals))):
             failures.append(
                 f"{base_raw_id} failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order"
-            )
-
-    for anomaly_id, raw_id, _, _, retry_id, _, _ in event_rows:
-        attempt_identity = _attempt_identity(raw_id)
-        assert attempt_identity is not None
-        base_raw_id, _ = attempt_identity
-        resolved_attempt_id = raw_attempt_ids.get(base_raw_id)
-        if resolved_attempt_id is not None and retry_id == "none":
-            failures.append(
-                f"anomaly {anomaly_id} retry_id must equal resolved valid attempt_id: {resolved_attempt_id}"
             )
 
     for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):

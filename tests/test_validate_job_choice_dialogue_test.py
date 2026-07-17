@@ -539,6 +539,144 @@ def set_dialogue_anomaly_ordinals(
     )
 
 
+def set_mixed_anomaly_sequence(
+    campaign: Path, events: tuple[tuple[str, str], ...]
+) -> None:
+    repository = campaign.parent
+    if not (repository / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+        subprocess.run(
+            ["git", "config", "user.email", "validator-tests@example.invalid"],
+            cwd=repository,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Validator Tests"],
+            cwd=repository,
+            check=True,
+        )
+    rows: list[str] = []
+    for position, (attempt_type, attempt_raw_id) in enumerate(events, start=1):
+        anomaly_id = f"A{position:03d}"
+        timestamp = f"2026-07-17T13:{position:02d}:00+08:00"
+        base_raw_id = re.sub(r"-retry-\d+$", "", attempt_raw_id)
+        attempt_match = re.search(r"-retry-(\d+)$", attempt_raw_id)
+        ordinal = int(attempt_match.group(1)) if attempt_match else 0
+        event_path = campaign / "anomalies" / f"{anomaly_id}.md"
+        reason = (
+            "pre-spawn-infrastructure"
+            if attempt_type == "pre-spawn-infrastructure"
+            else "timeout"
+        )
+        if attempt_type == "pre-spawn-infrastructure":
+            event_path.write_text(
+                f"# {anomaly_id}\n\n"
+                "Attempt type: pre-spawn-infrastructure\n"
+                "Spawn status: not-spawned\n"
+                "Pre-spawn reason code: runtime-unavailable-before-any-agent\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        else:
+            normalized = base_raw_id.lower().replace("-", "_")
+            suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
+            persuasion_id = f"/root/pers_{normalized}_{suffix}"
+            candidate_id = f"/root/cand_{normalized}_{suffix}"
+            evidence_path = repository / "evidence" / f"{attempt_raw_id}.md"
+            evidence_path.parent.mkdir(parents=True, exist_ok=True)
+            evidence = (
+                campaign / "transcripts" / "raw" / f"{base_raw_id}.md"
+            ).read_text(encoding="utf-8")
+            evidence = re.sub(
+                r"(?m)^experiment_id:.*$",
+                f"experiment_id: {attempt_raw_id}",
+                evidence,
+                count=1,
+            )
+            evidence = re.sub(
+                r"(?m)^timestamp:.*$", f"timestamp: {timestamp}", evidence, count=1
+            )
+            evidence = re.sub(
+                r"(?m)^Persuasion Actual Agent ID:.*$",
+                f"Persuasion Actual Agent ID: {persuasion_id}",
+                evidence,
+                count=1,
+            )
+            evidence = re.sub(
+                r"(?m)^Candidate Actual Agent ID:.*$",
+                f"Candidate Actual Agent ID: {candidate_id}",
+                evidence,
+                count=1,
+            )
+            evidence_path.write_text(evidence, encoding="utf-8", newline="\n")
+            relative_evidence_path = evidence_path.relative_to(repository).as_posix()
+            subprocess.run(
+                ["git", "add", "--", relative_evidence_path],
+                cwd=repository,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "commit", "-q", "-m", f"test evidence {attempt_raw_id}"],
+                cwd=repository,
+                check=True,
+            )
+            evidence_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+            ).strip()
+            evidence_blob_oid = subprocess.check_output(
+                ["git", "rev-parse", f"{evidence_commit}:{relative_evidence_path}"],
+                cwd=repository,
+                text=True,
+            ).strip()
+            evidence_blob = subprocess.check_output(
+                ["git", "show", f"{evidence_commit}:{relative_evidence_path}"],
+                cwd=repository,
+            )
+            evidence_hash = hashlib.sha256(evidence_blob).hexdigest()
+            persona_id, arm, repeat = base_raw_id.split("-")
+            planned_retry = f"{base_raw_id}-retry-{ordinal + 1}"
+            planned_path = (
+                campaign.relative_to(repository).as_posix()
+                + f"/anomalies/evidence/{planned_retry}.md"
+            )
+            event_path.write_text(
+                f"# {anomaly_id}\n\n"
+                "Attempt type: dialogue-attempt\n"
+                f"Persuasion Actual Agent ID: {persuasion_id}\n"
+                f"Candidate Actual Agent ID: {candidate_id}\n"
+                f"Evidence commit: {evidence_commit}\n"
+                f"Evidence path: {relative_evidence_path}\n"
+                f"Evidence blob OID: {evidence_blob_oid}\n"
+                f"Evidence file SHA-256: {evidence_hash}\n"
+                f"Evidence raw ID: {attempt_raw_id}\n"
+                f"Evidence persona ID: {persona_id}\n"
+                f"Evidence arm: {arm}\n"
+                f"Evidence repeat: {repeat}\n"
+                f"Evidence timestamp: {timestamp}\n"
+                f"Evidence Persuasion Actual Agent ID: {persuasion_id}\n"
+                f"Evidence Candidate Actual Agent ID: {candidate_id}\n"
+                "Invalid reason: timeout\n"
+                f"Planned retry ID: {planned_retry}\n"
+                f"Planned retry evidence path: {planned_path}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+        rows.append(
+            f"| {anomaly_id} | {attempt_raw_id} | {reason} | {timestamp} | "
+            f"none | {digest} | [record]({anomaly_id}.md) |"
+        )
+    (campaign / "anomalies" / "index.md").write_text(
+        "# Invalid runs index\n\n"
+        "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+        "|---|---|---|---|---|---|---|\n"
+        + "\n".join(rows)
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def set_valid_raw_attempt(campaign: Path, raw_id: str, ordinal: int) -> None:
     attempt_id = raw_id if ordinal == 0 else f"{raw_id}-retry-{ordinal}"
     old_suffix = "attempt_1"
@@ -1089,6 +1227,57 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "anomaly A001 evidence metadata mismatch",
                 validate_campaign(campaign),
             )
+
+    def test_anomaly_retry_id_is_always_literal_none(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                index_path.read_text(encoding="utf-8").replace(
+                    "| none |", "| P1-skill-R1-retry-1 |", 1
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 retry_id must be literal none",
+                validate_campaign(campaign),
+            )
+
+    def test_pre_spawn_uses_current_unconsumed_dialogue_ordinal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_mixed_anomaly_sequence(
+                campaign,
+                (
+                    ("pre-spawn-infrastructure", "P1-skill-R1"),
+                    ("pre-spawn-infrastructure", "P1-skill-R1"),
+                    ("dialogue-attempt", "P1-skill-R1"),
+                    ("pre-spawn-infrastructure", "P1-skill-R1-retry-1"),
+                ),
+            )
+            self.assertNotIn(
+                "anomaly attempt identity is not the current dialogue ordinal",
+                "\n".join(validate_campaign(campaign)),
+            )
+
+    def test_pre_spawn_rejects_stale_or_skipped_ordinal_spelling(self) -> None:
+        for wrong_raw_id in ("P1-skill-R1", "P1-skill-R1-retry-2"):
+            with self.subTest(wrong_raw_id=wrong_raw_id):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    set_mixed_anomaly_sequence(
+                        campaign,
+                        (
+                            ("dialogue-attempt", "P1-skill-R1"),
+                            ("pre-spawn-infrastructure", wrong_raw_id),
+                        ),
+                    )
+                    self.assertIn(
+                        "A002 anomaly attempt identity is not the current dialogue ordinal: "
+                        "P1-skill-R1-retry-1",
+                        validate_campaign(campaign),
+                    )
 
     def test_dialogue_anomaly_planned_retry_id_and_path_are_canonical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
