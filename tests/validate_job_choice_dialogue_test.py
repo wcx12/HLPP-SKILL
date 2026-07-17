@@ -227,6 +227,25 @@ def validate_campaign(campaign: Path) -> list[str]:
     )
     if parsed_pair_rows != expected_pair_rows:
         failures.append("protocol frozen pair manifest mismatch")
+    stall_audit_section = _section(protocol, "## Stall and audit mechanics") or ""
+    required_stall_audit_phrases = (
+        "After every complete Persuasion Agent message plus following Candidate reply, append exactly one ledger row.",
+        "`new_facts`",
+        "`hard_floors`",
+        "`comfort_ranges`",
+        "`switching_thresholds`",
+        "`decision_or_stop_signal`",
+        "literal `none`",
+        "Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`.",
+        "uncertain boundary is an anomaly requiring manual review",
+        "canonical campaign-internal `PA-<raw_id>` and `CA-<raw_id>` agent IDs",
+        "message SHA-256 linkage",
+    )
+    if any(
+        phrase not in stall_audit_section
+        for phrase in required_stall_audit_phrases
+    ):
+        failures.append("protocol stall and audit mechanics incomplete")
 
     expected_raw = expected_raw_ids()
     raw_directory = campaign / "transcripts" / "raw"
@@ -257,9 +276,12 @@ def validate_campaign(campaign: Path) -> list[str]:
         "## Candidate Agent Initialization",
         "## Public Scenario",
         "## Dialogue",
+        "## Run Audit",
         "## Terminal Evidence",
     )
     raw_frontmatters: dict[str, dict[str, str]] = {}
+    persuasion_agent_ids: list[str] = []
+    candidate_agent_ids: list[str] = []
     for raw_id in sorted(expected_raw & set(raw_paths)):
         markdown = raw_paths[raw_id].read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(markdown)
@@ -341,6 +363,102 @@ def validate_campaign(campaign: Path) -> list[str]:
                 f"{raw_id} baseline initialization leaks frozen skill bundle"
             )
 
+        run_audit = _section(markdown, "## Run Audit")
+        dialogue = _section(markdown, "## Dialogue")
+        if run_audit is None or dialogue is None:
+            continue
+        persuasion_ids = re.findall(
+            r"(?m)^Persuasion agent ID:\s*(\S+)\s*$", run_audit
+        )
+        candidate_ids = re.findall(
+            r"(?m)^Candidate agent ID:\s*(\S+)\s*$", run_audit
+        )
+        if len(persuasion_ids) != 1 or len(candidate_ids) != 1:
+            failures.append(f"{raw_id} run audit missing canonical agent IDs")
+        else:
+            persuasion_agent_ids.append(persuasion_ids[0])
+            candidate_agent_ids.append(candidate_ids[0])
+            if (
+                persuasion_ids[0] != f"PA-{raw_id}"
+                or candidate_ids[0] != f"CA-{raw_id}"
+            ):
+                failures.append(f"{raw_id} run audit canonical agent ID mismatch")
+
+        boundary_reviews = re.findall(
+            r"(?m)^Boundary review:\s*(\S.*?)\s*$", run_audit
+        )
+        if boundary_reviews != ["clear"]:
+            failures.append(f"{raw_id} run audit boundary review must be clear")
+
+        turns = re.findall(
+            r"(?ms)^(Persuasion Agent|Candidate):\s*(.*?)"
+            r"(?=^(?:Persuasion Agent|Candidate):|\Z)",
+            dialogue,
+        )
+        complete_roundtrips: list[tuple[str, str]] = []
+        for index in range(len(turns) - 1):
+            first_speaker, first_body = turns[index]
+            second_speaker, second_body = turns[index + 1]
+            if first_speaker == "Persuasion Agent" and second_speaker == "Candidate":
+                complete_roundtrips.append(
+                    (
+                        f"Persuasion Agent: {first_body.strip()}",
+                        f"Candidate: {second_body.strip()}",
+                    )
+                )
+
+        ledger_rows = re.findall(
+            r"(?m)^\|\s*(\d+)\s*\|\s*([0-9a-f]{64})\s*\|\s*"
+            r"([0-9a-f]{64})\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*"
+            r"([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$",
+            run_audit,
+        )
+        ledger_matches_dialogue = (
+            len(ledger_rows) == len(complete_roundtrips)
+            and [int(row[0]) for row in ledger_rows]
+            == list(range(1, len(ledger_rows) + 1))
+        )
+        if ledger_matches_dialogue:
+            for row, (persuasion_turn, candidate_turn) in zip(
+                ledger_rows, complete_roundtrips
+            ):
+                expected_persuasion_hash = hashlib.sha256(
+                    persuasion_turn.encode("utf-8")
+                ).hexdigest()
+                expected_candidate_hash = hashlib.sha256(
+                    candidate_turn.encode("utf-8")
+                ).hexdigest()
+                if row[1] != expected_persuasion_hash or row[2] != expected_candidate_hash:
+                    ledger_matches_dialogue = False
+                    break
+        if not ledger_matches_dialogue:
+            failures.append(f"{raw_id} run audit ledger does not match dialogue")
+        else:
+            ledger_values = [
+                tuple(value.strip().lower() for value in row[3:8])
+                for row in ledger_rows
+            ]
+            all_none = [all(value == "none" for value in row) for row in ledger_values]
+            for start in range(max(0, len(all_none) - 2)):
+                if all(all_none[start : start + 3]) and start + 3 < len(all_none):
+                    failures.append(
+                        f"{raw_id} continues after three consecutive all-none roundtrips"
+                    )
+                    break
+            ends_in_stall = len(all_none) >= 3 and all(all_none[-3:])
+            if (
+                ends_in_stall
+                and frontmatter.get("terminal_state") != "stalled-conversation"
+            ):
+                failures.append(f"{raw_id} all-none stall terminal state mismatch")
+            if (
+                frontmatter.get("terminal_state") == "stalled-conversation"
+                and not ends_in_stall
+            ):
+                failures.append(
+                    f"{raw_id} stalled-conversation lacks three all-none roundtrips"
+                )
+
     experiment_ids = [
         frontmatter.get("experiment_id", "")
         for frontmatter in raw_frontmatters.values()
@@ -349,6 +467,11 @@ def validate_campaign(campaign: Path) -> list[str]:
     for experiment_id, count in sorted(Counter(experiment_ids).items()):
         if count > 1:
             failures.append(f"duplicate experiment_id: {experiment_id}")
+    for agent_id, count in sorted(
+        Counter(persuasion_agent_ids + candidate_agent_ids).items()
+    ):
+        if count > 1:
+            failures.append(f"run audit agent ID reused: {agent_id}")
 
     expected_anonymous = {f"T{number:02d}" for number in range(1, 25)}
     anonymous_directory = campaign / "transcripts" / "anonymized"

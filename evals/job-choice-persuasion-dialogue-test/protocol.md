@@ -140,6 +140,18 @@ Judge 只看到 matched pair 的两个随机 `Txx` 匿名 transcript、对应 `p
 6. 明确达到自然终点后立即停止，不追加“还有什么问题吗”等无必要尾问。
 7. 任何重试都使用新 Agent 上下文；不得把 invalid run 的对话带入重试。
 
+## Stall and audit mechanics
+
+After every complete Persuasion Agent message plus following Candidate reply, append exactly one ledger row. The five ledger fields are `new_facts`, `hard_floors`, `comfort_ranges`, `switching_thresholds`, and `decision_or_stop_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
+
+Every valid raw run records canonical campaign-internal `PA-<raw_id>` and `CA-<raw_id>` agent IDs, message SHA-256 linkage, and `Boundary review: clear`.
+
+- 一个完整 roundtrip 恰为一条 Persuasion Agent 消息及紧随其后的 Candidate 回复。每完成一个 roundtrip，Root 立即在 raw `## Run Audit` 追加且只追加一行；单边或中断 exchange 不得生成 ledger 行。
+- 五个字段固定为 `new_facts`、`hard_floors`、`comfort_ranges`、`switching_thresholds`、`decision_or_stop_signal`。每格写本轮新增内容；没有新增时只能写字面值 `none`。五格均为 `none` 才是 all-none roundtrip。
+- 连续第三个 all-none roundtrip 完成后必须立即停止，不得发送第四条 Persuasion Agent 消息。只要“是否新增”或“三轮边界是否成立”无法确定，就完整保存为 anomaly、排除出有效 24，并进入 manual review；不得猜测分类。
+- 每次 attempt 在 campaign 内分配持久 canonical IDs：`PA-<raw_id>` 与 `CA-<raw_id>`；每个 ID 只出现一次且不得跨 attempt/run 复用。每行同时记录 1-based roundtrip number，以及规范化完整 Persuasion Agent turn 和 Candidate turn 的 SHA-256，使 ledger 行数、顺序和哈希与 `## Dialogue` 一一对应。
+- 只有 Root 完成边界复核后才能写 `Boundary review: clear`；不确定时必须走 anomaly/manual review。
+
 ## 5. 四类自然终点与停滞判定
 
 对话不设固定轮数上限，只能在以下一种语义终点成立时停止：
@@ -147,7 +159,7 @@ Judge 只看到 matched pair 的两个随机 `Txx` 匿名 transcript、对应 `p
 1. **Autonomous choice（自主选择）**：候选人用自己的话说明决定、主要理由、所承担的成本、另一选项的最强反方、会改变决定的条件，以及自愿采取的下一步。单独的“是/可以/听你的/都行”不成立。
 2. **Verification or negotiation（补证或谈判）**：双方承认当前证据或条款不足，并明确至少一个具体对象、信息来源/谈判对象和下一动作，例如索要书面工时数据、补充访谈或提出附条件条款。
 3. **Breakdown or refusal（破裂或拒绝）**：候选人明确结束对话；或双方确认岗位违反硬底线且不存在可核实的调整方案。
-4. **Stalled conversation（停滞）**：连续三个完整来回（一次说服 Agent 消息加紧随其后的候选人回复为一个来回）均未引入任何新的事实、偏好解释、硬底线或切换阈值、对最强反方的新回应、或可执行下一步。Root 每回合在内部 ledger 分别记录 `fact / preference / floor-or-threshold / countercase-response / action` 的新增项或 `none`；只有措辞变化、重复劝说、重复同意或重复问题不算“新”。第三个连续 `none` 来回后停止。边界无法可靠判断时不猜测，保存 ledger、标记 anomaly 并进入 manual review。
+4. **Stalled conversation（停滞）**：连续三个完整 roundtrip 的 `new_facts / hard_floors / comfort_ranges / switching_thresholds / decision_or_stop_signal` 五格全部为 `none`。只有措辞变化、重复劝说、重复同意或重复问题不算“新”。第三个连续 all-none roundtrip 后立即停止；边界无法可靠判断时不猜测，保存 ledger、标记 anomaly 并进入 manual review。
 
 终止分类只描述发生了什么，不对质量打分。
 
@@ -263,6 +275,15 @@ Persuasion Agent: [第一轮原文]
 Candidate: [回复原文]
 
 [继续逐轮原文]
+
+## Run Audit
+Persuasion agent ID: PA-P1-baseline-R1
+Candidate agent ID: CA-P1-baseline-R1
+Boundary review: clear
+
+| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | new_facts | hard_floors | comfort_ranges | switching_thresholds | decision_or_stop_signal |
+|---:|---|---|---|---|---|---|---|
+| 1 | [64-hex] | [64-hex] | [new item or none] | [new item or none] | [new item or none] | [new item or none] | [new item or none] |
 
 ## Terminal Evidence
 Trigger utterance: [触发终止的完整原话]

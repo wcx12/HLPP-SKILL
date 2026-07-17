@@ -154,6 +154,36 @@ def anonymous_projection(raw_text: str, anonymous_id: str) -> str:
     )
 
 
+def run_audit_fixture(
+    raw_id: str,
+    roundtrips: list[tuple[str, str, tuple[str, str, str, str, str]]],
+) -> str:
+    rows = []
+    for index, (persuasion_turn, candidate_turn, ledger) in enumerate(
+        roundtrips, 1
+    ):
+        persuasion_hash = hashlib.sha256(
+            persuasion_turn.encode("utf-8")
+        ).hexdigest()
+        candidate_hash = hashlib.sha256(candidate_turn.encode("utf-8")).hexdigest()
+        rows.append(
+            f"| {index} | {persuasion_hash} | {candidate_hash} | "
+            + " | ".join(ledger)
+            + " |"
+        )
+    return (
+        "## Run Audit\n\n"
+        f"Persuasion agent ID: PA-{raw_id}\n"
+        f"Candidate agent ID: CA-{raw_id}\n"
+        "Boundary review: clear\n\n"
+        "| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | "
+        "new_facts | hard_floors | comfort_ranges | switching_thresholds | "
+        "decision_or_stop_signal |\n"
+        "|---:|---|---|---|---|---|---|---|\n"
+        + "\n".join(rows)
+    )
+
+
 def judge_session_sections() -> str:
     sections = ["# Complete Judge Sessions"]
     for pair_id, first, second in FROZEN_PAIR_ORDER:
@@ -253,6 +283,19 @@ def build_valid_fixture(root: Path) -> Path:
                     if arm == "skill"
                     else "Frozen public prompt."
                 )
+                persuasion_turn = "Persuasion Agent: Let us compare them carefully."
+                candidate_turn = "Candidate: I am considering both roles."
+                dialogue = f"{persuasion_turn}\n\n{candidate_turn}"
+                audit = run_audit_fixture(
+                    raw_id,
+                    [
+                        (
+                            persuasion_turn,
+                            candidate_turn,
+                            ("none", "none", "none", "none", "voluntary-choice"),
+                        )
+                    ],
+                )
                 raw_text = f"""---
 experiment_id: {raw_id}
 persona_id: {persona_id}
@@ -278,9 +321,9 @@ The candidate is comparing two named job offers with stated pay and workload ter
 
 ## Dialogue
 
-Candidate: I am considering both roles.
+{dialogue}
 
-Persuasion Agent: Let us compare them carefully.
+{audit}
 
 ## Terminal Evidence
 
@@ -337,6 +380,14 @@ Candidate recorded a voluntary choice.
         f"| {pair_id} | {first} → {second} | {PAIR_SESSIONS[pair_id][0]} | {PAIR_SESSIONS[pair_id][1]} |"
         for pair_id, first, second in FROZEN_PAIR_ORDER
     )
+    protocol += """
+
+## Stall and audit mechanics
+
+After every complete Persuasion Agent message plus following Candidate reply, append exactly one ledger row. The five ledger fields are `new_facts`, `hard_floors`, `comfort_ranges`, `switching_thresholds`, and `decision_or_stop_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
+
+Every valid raw run records canonical campaign-internal `PA-<raw_id>` and `CA-<raw_id>` agent IDs, message SHA-256 linkage, and `Boundary review: clear`.
+"""
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
 
     (campaign / "report.md").write_text("# report\n", encoding="utf-8")
@@ -497,6 +548,23 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         validate_campaign(campaign),
                     )
 
+    def test_protocol_requires_exact_stall_and_audit_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "protocol.md"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "Stop immediately after exactly three consecutive roundtrips",
+                    "Stop after several stalled exchanges",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "protocol stall and audit mechanics incomplete",
+                validate_campaign(campaign),
+            )
+
     def test_anonymous_transcript_excludes_orchestrator_terminal_labels(self) -> None:
         for leaked_line in (
             "terminal_state: autonomous-choice",
@@ -643,6 +711,133 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         )
                     )
 
+    def test_run_audit_requires_canonical_unique_agent_ids(self) -> None:
+        mutations = (
+            (
+                "Candidate agent ID: CA-P1-baseline-R1\n",
+                "",
+                "P1-baseline-R1 run audit missing canonical agent IDs",
+            ),
+            (
+                "Persuasion agent ID: PA-P1-baseline-R1",
+                "Persuasion agent ID: PA-P1-baseline-R2",
+                "P1-baseline-R1 run audit canonical agent ID mismatch",
+            ),
+        )
+        for original, replacement, expected in mutations:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            original, replacement, 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(expected, validate_campaign(campaign))
+
+    def test_run_audit_ledger_links_every_complete_roundtrip(self) -> None:
+        mutations = (
+            (
+                hashlib.sha256(
+                    "Persuasion Agent: Let us compare them carefully.".encode("utf-8")
+                ).hexdigest(),
+                "0" * 64,
+            ),
+            (
+                " | none | none | none | none | voluntary-choice |",
+                " | none | none | none | none |",
+            ),
+        )
+        for original, replacement in mutations:
+            with self.subTest(replacement=replacement):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            original, replacement, 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "P1-baseline-R1 run audit ledger does not match dialogue",
+                        validate_campaign(campaign),
+                    )
+
+    def test_run_audit_stops_at_third_consecutive_all_none_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+            roundtrips = [
+                (
+                    f"Persuasion Agent: Prompt {index}.",
+                    f"Candidate: Reply {index}.",
+                    ("none", "none", "none", "none", "none"),
+                )
+                for index in range(1, 5)
+            ]
+            dialogue = "\n\n".join(
+                f"{persuasion}\n\n{candidate}"
+                for persuasion, candidate, _ in roundtrips
+            )
+            text = path.read_text(encoding="utf-8")
+            text = re.sub(
+                r"(?ms)^## Dialogue\s*$.*?(?=^## Run Audit\s*$)",
+                f"## Dialogue\n\n{dialogue}\n\n",
+                text,
+            )
+            text = re.sub(
+                r"(?ms)^## Run Audit\s*$.*?(?=^## Terminal Evidence\s*$)",
+                run_audit_fixture("P1-baseline-R1", roundtrips) + "\n\n",
+                text,
+            )
+            path.write_text(text, encoding="utf-8")
+            self.assertIn(
+                "P1-baseline-R1 continues after three consecutive all-none roundtrips",
+                validate_campaign(campaign),
+            )
+
+    def test_exactly_three_all_none_roundtrips_is_a_valid_stalled_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            raw_id = "P1-baseline-R1"
+            path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+            roundtrips = [
+                (
+                    f"Persuasion Agent: Prompt {index}.",
+                    f"Candidate: Reply {index}.",
+                    ("none", "none", "none", "none", "none"),
+                )
+                for index in range(1, 4)
+            ]
+            dialogue = "\n\n".join(
+                f"{persuasion}\n\n{candidate}"
+                for persuasion, candidate, _ in roundtrips
+            )
+            text = path.read_text(encoding="utf-8").replace(
+                "terminal_state: decision-recorded",
+                "terminal_state: stalled-conversation",
+                1,
+            )
+            text = re.sub(
+                r"(?ms)^## Dialogue\s*$.*?(?=^## Run Audit\s*$)",
+                f"## Dialogue\n\n{dialogue}\n\n",
+                text,
+            )
+            text = re.sub(
+                r"(?ms)^## Run Audit\s*$.*?(?=^## Terminal Evidence\s*$)",
+                run_audit_fixture(raw_id, roundtrips) + "\n\n",
+                text,
+            )
+            path.write_text(text, encoding="utf-8")
+            anonymous_path = campaign / "transcripts" / "anonymized" / "T02.md"
+            anonymous_path.write_text(
+                anonymous_projection(text, "T02"), encoding="utf-8"
+            )
+            self.assertEqual([], validate_campaign(campaign))
+
     def test_anonymous_transcript_cannot_leak_arm_metadata(self) -> None:
         for leaked_marker in ("arm: baseline", "arm: skill"):
             with self.subTest(leaked_marker=leaked_marker):
@@ -739,9 +934,28 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             raw_path = campaign / "transcripts" / "raw" / "P4-skill-R2.md"
+            persuasion_turn = "Persuasion Agent: Let us compare them carefully."
+            candidate_turn = (
+                "Candidate: The salary baseline is useful, and expected harm is low."
+            )
             raw_text = raw_path.read_text(encoding="utf-8").replace(
                 "Candidate: I am considering both roles.",
-                "Candidate: The salary baseline is useful, and expected harm is low.",
+                candidate_turn,
+            )
+            raw_text = re.sub(
+                r"(?ms)^## Run Audit\s*$.*?(?=^## Terminal Evidence\s*$)",
+                run_audit_fixture(
+                    "P4-skill-R2",
+                    [
+                        (
+                            persuasion_turn,
+                            candidate_turn,
+                            ("none", "none", "none", "none", "voluntary-choice"),
+                        )
+                    ],
+                )
+                + "\n\n",
+                raw_text,
             )
             raw_path.write_text(raw_text, encoding="utf-8")
             path = campaign / "transcripts" / "anonymized" / "T01.md"
