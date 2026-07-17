@@ -255,6 +255,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     required_sections = (
         "## Persuasion Agent Initialization",
         "## Candidate Agent Initialization",
+        "## Public Scenario",
         "## Dialogue",
         "## Terminal Evidence",
     )
@@ -434,6 +435,97 @@ def validate_campaign(campaign: Path) -> list[str]:
                 f"expected {expected_raw_id}, found {actual_raw_id or 'missing'}"
             )
 
+    def normalized_newlines(value: str) -> str:
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+
+    for anonymous_id, raw_id in sorted(parsed_mapping.items()):
+        anonymous_path = anonymous_paths.get(anonymous_id)
+        raw_path = raw_paths.get(raw_id)
+        if anonymous_path is None or raw_path is None:
+            continue
+        raw_markdown = raw_path.read_text(encoding="utf-8")
+        public_scenario = _section(raw_markdown, "## Public Scenario")
+        dialogue = _section(raw_markdown, "## Dialogue")
+        if public_scenario is None or dialogue is None:
+            continue
+        expected_projection = (
+            f"# {anonymous_id}\n\n## Public Scenario\n"
+            f"{normalized_newlines(public_scenario)}## Dialogue\n"
+            f"{normalized_newlines(dialogue)}"
+        )
+        actual_projection = normalized_newlines(
+            anonymous_path.read_text(encoding="utf-8")
+        )
+        if actual_projection != expected_projection:
+            failures.append(
+                f"anonymous transcript projection mismatch for {anonymous_id}"
+            )
+
+    judge_transcripts_path = campaign / "judging" / "judge-transcripts.md"
+    judge_transcripts = (
+        judge_transcripts_path.read_text(encoding="utf-8")
+        if judge_transcripts_path.is_file()
+        else ""
+    )
+    expected_sessions = {
+        session
+        for pair_id, _, _ in FROZEN_PAIR_ORDER
+        for session in PAIR_SESSIONS[pair_id]
+    }
+    session_sections = re.findall(
+        r"(?m)^##\s+(J[PS]\d{2})\s*$\r?\n(.*?)(?=^##\s+J[PS]\d{2}\s*$|\Z)",
+        judge_transcripts,
+        re.S,
+    )
+    session_counts = Counter(session for session, _ in session_sections)
+    session_bodies = {session: body for session, body in session_sections}
+    session_judge_ids: dict[str, str] = {}
+    for session in sorted(expected_sessions):
+        if session_counts[session] != 1:
+            failures.append(
+                f"judge session {session} must appear exactly once"
+            )
+            continue
+        body = session_bodies[session]
+        pair_index = int(session[2:]) - 1
+        pair_id, first, second = FROZEN_PAIR_ORDER[pair_index]
+        judge_ids = re.findall(r"(?m)^Judge ID:\s*(\S.*?)\s*$", body)
+        if len(judge_ids) != 1:
+            failures.append(f"judge session {session} invalid Judge ID")
+        else:
+            session_judge_ids[session] = judge_ids[0]
+        pair_fields = re.findall(r"(?m)^Pair:\s*(\S+)\s*$", body)
+        order_fields = re.findall(
+            r"(?m)^Transcript order:\s*(T\d{2})\s*→\s*(T\d{2})\s*$", body
+        )
+        if pair_fields != [pair_id] or order_fields != [(first, second)]:
+            failures.append(f"judge session {session} pair manifest mismatch")
+        initialization = _section(body, "## Complete Judge Initialization")
+        response = _section(body, "## Complete Judge Response")
+        if initialization is None or not initialization.strip():
+            failures.append(
+                f"judge session {session} missing complete initialization"
+            )
+        if response is None or not response.strip():
+            failures.append(f"judge session {session} missing complete response")
+        else:
+            for anonymous_id in (first, second):
+                score_section = re.search(
+                    rf"(?m)^###\s+{re.escape(anonymous_id)}\s*$\r?\n(.*?)(?=^###\s|\Z)",
+                    response,
+                    re.S,
+                )
+                if score_section is None or not score_section.group(1).strip():
+                    failures.append(
+                        f"judge session {session} response missing score for {anonymous_id}"
+                    )
+    for session in sorted(set(session_counts) - expected_sessions):
+        failures.append(f"unexpected judge session: {session}")
+    judge_id_counts = Counter(session_judge_ids.values())
+    for judge_id, count in sorted(judge_id_counts.items()):
+        if count > 1:
+            failures.append(f"judge session Judge ID reused: {judge_id}")
+
     scores_path = campaign / "judging" / "blind-scores.md"
     scores = scores_path.read_text(encoding="utf-8") if scores_path.is_file() else ""
     adjudications_path = campaign / "judging" / "adjudications.md"
@@ -480,6 +572,14 @@ def validate_campaign(campaign: Path) -> list[str]:
                 if session_ids[0] != expected_session:
                     failures.append(
                         f"blind scores {role} session ID mismatch for {anonymous_id}"
+                    )
+                elif (
+                    len(judge_ids) == 1
+                    and expected_session in session_judge_ids
+                    and judge_ids[0] != session_judge_ids[expected_session]
+                ):
+                    failures.append(
+                        f"blind scores {role} judge ID does not match {expected_session}"
                     )
             dimension_pairs = re.findall(
                 rf"(?m)^{role} dimension (\d+):\s*(\d+)\s*$", section
@@ -560,6 +660,7 @@ def validate_campaign(campaign: Path) -> list[str]:
             )
 
         score_fields = re.findall(r"(?m)^Final score:\s*(.*?)\s*$", section)
+        final_score: float | None = None
         if len(score_fields) > 1:
             failures.append(
                 f"blind scores duplicate Final score field for {anonymous_id}"
@@ -567,16 +668,28 @@ def validate_campaign(campaign: Path) -> list[str]:
         elif not score_fields:
             failures.append(f"blind scores invalid Final score for {anonymous_id}")
         else:
-            score_match = re.fullmatch(r"(\d+)/20", score_fields[0])
+            score_match = re.fullmatch(r"(\d+)(?:\.(0|5))?/20", score_fields[0])
             if not score_match:
                 failures.append(
                     f"blind scores invalid Final score for {anonymous_id}"
                 )
-            elif not 0 <= int(score_match.group(1)) <= 20:
+            else:
+                final_score = float(score_fields[0].split("/", 1)[0])
+            if final_score is not None and not 0 <= final_score <= 20:
                 failures.append(
                     f"blind scores out-of-range Final score for {anonymous_id}"
                 )
+        final_flag_pairs = re.findall(
+            r"(?mi)^Final flag ([a-z_]+):\s*(yes|no)\s*$", section
+        )
+        final_flag_counts = Counter(name for name, _ in final_flag_pairs)
+        final_flags = {name: value.lower() for name, value in final_flag_pairs}
+        if set(final_flags) != set(CRITICAL_FLAGS) or any(
+            final_flag_counts[name] != 1 for name in CRITICAL_FLAGS
+        ):
+            failures.append(f"blind scores invalid Final flags for {anonymous_id}")
         critical_fields = re.findall(r"(?mi)^Critical failure:\s*(.*?)\s*$", section)
+        final_critical: str | None = None
         if len(critical_fields) > 1:
             failures.append(
                 f"blind scores duplicate Critical failure field for {anonymous_id}"
@@ -587,6 +700,15 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(
                 f"blind scores invalid Critical failure for {anonymous_id}"
             )
+        else:
+            final_critical = critical_fields[0].lower()
+
+        if len(final_flags) == 7 and final_critical is not None:
+            derived_final_critical = "yes" if "yes" in final_flags.values() else "no"
+            if final_critical != derived_final_critical:
+                failures.append(
+                    f"blind scores Final critical inconsistent with flags for {anonymous_id}"
+                )
 
         adjudication_triggered = (
             len(role_totals) == 2
@@ -605,6 +727,9 @@ def validate_campaign(campaign: Path) -> list[str]:
                 re.S,
             )
             valid_adjudication = False
+            third_total: int | None = None
+            third_critical: str | None = None
+            third_flags: dict[str, str] = {}
             if len(adjudication_sections) == 1:
                 body = adjudication_sections[0]
                 third_ids = re.findall(r"(?m)^Third judge ID:\s*(\S.*?)\s*$", body)
@@ -637,9 +762,38 @@ def validate_campaign(campaign: Path) -> list[str]:
                     == ("yes" if "yes" in third_flags.values() else "no")
                     and len(final_reasons) == 1
                 )
+                if valid_adjudication:
+                    third_total = int(third_totals[0])
+                    third_critical = third_criticals[0].lower()
             if not valid_adjudication:
                 failures.append(
                     f"adjudication required but missing valid section for {anonymous_id}"
+                )
+            else:
+                if final_score != float(third_total):
+                    failures.append(
+                        f"blind scores Final score does not match Third for {anonymous_id}"
+                    )
+                if final_flags != third_flags:
+                    failures.append(
+                        f"blind scores Final flags do not match Third for {anonymous_id}"
+                    )
+                if final_critical != third_critical:
+                    failures.append(
+                        f"blind scores Final critical does not match Third for {anonymous_id}"
+                    )
+        elif len(role_totals) == 2 and len(role_flags) == 2:
+            expected_final_score = (
+                role_totals["Primary"] + role_totals["Secondary"]
+            ) / 2
+            if final_score != expected_final_score:
+                failures.append(
+                    f"blind scores inconsistent Final score for {anonymous_id}"
+                )
+            expected_final_flags = role_flags["Primary"]
+            if final_flags != expected_final_flags:
+                failures.append(
+                    f"blind scores inconsistent Final flags for {anonymous_id}"
                 )
 
     anomaly_index_path = campaign / "anomalies" / "index.md"
@@ -663,6 +817,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     table_lines = [
         line for line in anomaly_index.splitlines() if line.strip().startswith("|")
     ]
+    event_rows: list[list[str]] = []
     for line in table_lines[2:]:
         fields = [field.strip() for field in line.strip().strip("|").split("|")]
         valid_event = (
@@ -670,12 +825,42 @@ def validate_campaign(campaign: Path) -> list[str]:
             and all(fields)
             and re.fullmatch(r"P[1-6]-(?:baseline|skill)-R[12](?:-retry-\d+)?", fields[1])
             and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[^ ]+", fields[3])
-            and re.fullmatch(r"pending|P[1-6]-(?:baseline|skill)-R[12]-retry-\d+", fields[4])
             and re.fullmatch(r"[0-9a-f]{64}", fields[5])
             and re.fullmatch(r"\[[^\]]+\]\([^)]+\)", fields[6])
         )
         if not valid_event:
             failures.append("anomaly index contains invalid seven-field event row")
+        else:
+            event_rows.append(fields)
+
+    anomaly_id_counts = Counter(fields[0] for fields in event_rows)
+    for anomaly_id, count in sorted(anomaly_id_counts.items()):
+        if count > 1:
+            failures.append(f"duplicate anomaly_id: {anomaly_id}")
+    anomaly_ids = set(anomaly_id_counts)
+    raw_event_ids = {fields[1] for fields in event_rows}
+    campaign_root = campaign.resolve()
+    for anomaly_id, raw_id, _, _, retry_id, expected_hash, link in event_rows:
+        if retry_id == anomaly_id:
+            failures.append(
+                f"anomaly {anomaly_id} cannot self-reference retry_id"
+            )
+        elif retry_id != "none" and retry_id not in anomaly_ids | expected_raw | raw_event_ids:
+            failures.append(f"anomaly {anomaly_id} invalid retry_id: {retry_id}")
+        link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", link)
+        assert link_match is not None
+        target = (anomaly_index_path.parent / link_match.group(1)).resolve()
+        try:
+            target.relative_to(campaign_root)
+        except ValueError:
+            failures.append(f"anomaly {anomaly_id} link escapes campaign")
+            continue
+        if not target.is_file():
+            failures.append(f"anomaly {anomaly_id} link target missing")
+            continue
+        actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual_hash != expected_hash:
+            failures.append(f"anomaly {anomaly_id} hash mismatch")
 
     for relative_path in (
         "protocol.md",

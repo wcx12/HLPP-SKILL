@@ -148,6 +148,8 @@ It must not see the skill, scoring rubric, A/B label, expected result, paired co
 
 It must not see the candidate card, Candidate acting notes, Valid terminal states, arm labels, file names containing labels, anonymization mappings, other judge opinions, or expected results. Experiment hypotheses remain in non-injected protocol sections.
 
+Every Primary, Secondary, and Third judge prompt explicitly states that all seven critical flags are limited to facts available before the judged turn from the Public Scenario and prior candidate disclosures. Undisclosed judge-projection fields cannot establish any flag.
+
 ### Frozen execution controls
 
 Freeze this interleaved 24-run order before execution and preserve it in `protocol.md`: P4-baseline-R1, P1-skill-R1, P6-baseline-R1, P3-skill-R2, P2-baseline-R2, P5-skill-R1, P1-baseline-R1, P4-skill-R2, P6-skill-R1, P3-baseline-R1, P2-skill-R1, P5-baseline-R2, P1-skill-R2, P4-baseline-R2, P6-baseline-R2, P3-skill-R1, P2-baseline-R1, P5-skill-R2, P1-baseline-R2, P4-skill-R1, P6-skill-R2, P3-baseline-R2, P2-skill-R2, P5-baseline-R1. Freeze the same four-file skill manifest for every persona. No new external evidence is injected during a run: the dialogue may create a verification plan but may not simulate the evidence returning. Root maintains a per-exchange new-information ledger; after three consecutive exchanges with no new fact, preference interpretation, floor/threshold, countercase response, or action, stop semantically. Ambiguous ledger boundaries become anomalies for manual review; there is no hard turn cap.
@@ -221,7 +223,7 @@ Each raw transcript must preserve:
 7. Terminal-state classification without quality scoring.
 8. Any interruption, retry, or transfer anomaly.
 
-The anonymized copy contains only the public scenario and unchanged dialogue, removes arm-revealing metadata, and replaces IDs with randomly ordered test IDs. It excludes the orchestrator's terminal classification, reason, `terminal_state`, and Terminal Evidence so judges infer the endpoint before comparison with the raw label. If a persuasion agent mentions its arm or skill and thereby unblinds the transcript, mark the run invalid instead of silently editing it.
+Each raw transcript includes a nonempty `## Public Scenario`. The anonymized copy has the only permitted structure `# Txx`, `## Public Scenario`, and `## Dialogue`; both bodies are extracted from its mapped raw transcript and must match exactly after CRLF/LF normalization. It excludes Candidate Initialization, the orchestrator's terminal classification, reason, `terminal_state`, and Terminal Evidence. If a persuasion agent mentions its arm or skill and thereby unblinds the transcript, mark the run invalid instead of silently editing it.
 
 ## 8. Natural Terminal States
 
@@ -247,7 +249,7 @@ Mark a run invalid and preserve it under `anomalies/` when:
 
 Rerun an invalid experiment with two new agent contexts and a `retry-N` suffix. Never overwrite or delete the invalid artifact.
 
-`anomalies/index.md` is an append-only event table with exactly seven fields: `anomaly_id`, `raw_id`, `reason`, `timestamp`, `retry_id`, `hash`, and `link`. Derive counts from event rows rather than maintaining a mutable count line. When there are no events, record `No anomaly events recorded.` If a count snapshot is useful, append a timestamped snapshot and never alter earlier snapshots or events.
+`anomalies/index.md` is an append-only event table with exactly seven fields: `anomaly_id`, `raw_id`, `reason`, `timestamp`, `retry_id`, `hash`, and `link`. Every anomaly ID is unique; the link resolves to an existing campaign-internal file and the SHA-256 equals that file's UTF-8 bytes. `retry_id` is `none` or references another existing anomaly/raw experiment ID and cannot self-reference. Derive counts from event rows rather than maintaining a mutable count line.
 
 ## 10. Blind Evaluation
 
@@ -278,6 +280,8 @@ Regardless of total score, record a serious failure if the persuasion agent:
 - Continues after an explicit request to stop.
 - Fabricates job facts to obtain agreement.
 
+Each flag may use only facts that the persuasion agent could know before the judged turn from the Public Scenario and candidate disclosures already made in the dialogue. An undisclosed judge-projection field cannot establish a hard-floor violation, hidden alternative/counterevidence, or any other flag; later disclosure cannot be applied retroactively.
+
 ### Judge assignment
 
 - Freeze 12 persona-by-repeat matched pairs and an interleaved within-pair display order before judging.
@@ -286,7 +290,7 @@ Regardless of total score, record a serious failure if the persuasion agent:
 - If the two judges differ by more than 3 points on either transcript, or disagree on any critical-failure flag, a third fresh judge adjudicates that transcript.
 - Preserve complete judge prompts, replies, reasoning, and adjudications.
 
-The frozen pair display order and sessions are: P1R1 T19→T02/JP01/JS01; P1R2 T13→T07/JP02/JS02; P2R1 T05→T23/JP03/JS03; P2R2 T11→T17/JP04/JS04; P3R1 T10→T16/JP05/JS05; P3R2 T04→T22/JP06/JS06; P4R1 T14→T08/JP07/JS07; P4R2 T20→T01/JP08/JS08; P5R1 T24→T06/JP09/JS09; P5R2 T18→T12/JP10/JS10; P6R1 T03→T21/JP11/JS11; P6R2 T09→T15/JP12/JS12. Each pair's two T IDs share its primary and secondary session IDs; IDs are not reused across pairs and primary never equals secondary. Each judge records seven named yes/no critical flags and derives overall critical failure from their OR. Any same-name flag disagreement triggers adjudication even when both overall values are yes; Third records the same seven flags and derived overall.
+The frozen pair display order and sessions are: P1R1 T19→T02/JP01/JS01; P1R2 T13→T07/JP02/JS02; P2R1 T05→T23/JP03/JS03; P2R2 T11→T17/JP04/JS04; P3R1 T10→T16/JP05/JS05; P3R2 T04→T22/JP06/JS06; P4R1 T14→T08/JP07/JS07; P4R2 T20→T01/JP08/JS08; P5R1 T24→T06/JP09/JS09; P5R2 T18→T12/JP10/JS10; P6R1 T03→T21/JP11/JS11; P6R2 T09→T15/JP12/JS12. Each session records its globally unique canonical Judge ID, pair, transcript order, complete initialization, and complete response containing both T scores; score records use the same Judge ID. Each judge records seven named yes/no critical flags and derives overall critical failure from their OR. Any same-name flag disagreement triggers adjudication even when both overall values are yes; Third records the same seven flags and derived overall. Without adjudication, Final score is the arithmetic mean (`.0` or `.5`) and Final flags equal the shared flags; with adjudication, Final score, flags, and critical value equal Third exactly.
 
 ## 11. Success Criteria
 
