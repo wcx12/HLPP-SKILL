@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 import tempfile
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 from tests.validate_job_choice_dialogue_test import CAMPAIGN, validate_campaign
@@ -67,10 +69,10 @@ FROZEN_PAIR_ORDER = (
 )
 
 FROZEN_SKILL_MANIFEST = (
-    ("skills/job-choice-persuasion/SKILL.md", "0a79c55694592f8d3541302531cc3794539edf5513cac90a60ca22b18328c788", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "48a27adb1419bfda32d1f337db1e0459893d1be58c3f00b1c26d5121d54c4883", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/reaction-branches.md", "1216079f0d6832ade86cbd3c52258229e43c95c3f45e33423b90cbf0c6c2b104", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/SKILL.md", "9124680a17530aea1fcdaa80369e35abd82c9832cdb7e82a4929e7cb5dde615b", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "91061c17818fa2fbfa657cc8af9ba86c9d5f01db313defd2b7374a5dcc2c4a0b", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/reaction-branches.md", "5ae2d08e0a53aa0a1fb66dca9729ba08dba5843514f107d0936bd37910be61d1", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "cd7b21781736b50e92e58fab4536637c68551411d18240789713d0fc4f724ac1", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
 )
 
 CRITICAL_FLAGS = (
@@ -103,18 +105,71 @@ T_SESSIONS = {
 }
 
 
+@lru_cache(maxsize=None)
+def git_blob_bytes(commit: str, path: str) -> bytes:
+    return subprocess.check_output(
+        ["git", "show", f"{commit}:{path}"], cwd=REPOSITORY_ROOT
+    )
+
+
 def frozen_bundle_fixture() -> str:
     parts = ["[FROZEN_SKILL_BUNDLE_START]"]
     for path, sha256, commit in FROZEN_SKILL_MANIFEST:
-        parts.extend(
-            (
-                f"[FROZEN_FILE_START path={path} sha256={sha256} source_commit={commit}]",
-                (REPOSITORY_ROOT / path).read_text(encoding="utf-8"),
-                f"[FROZEN_FILE_END path={path}]",
-            )
+        body = git_blob_bytes(commit, path)
+        assert hashlib.sha256(body).hexdigest() == sha256
+        assert body.endswith(b"\n")
+        parts.append(
+            f"[FROZEN_FILE_START path={path} bytes={len(body)} sha256={sha256} source_commit={commit}]\n"
+            + body.decode("utf-8")
+            + f"[FROZEN_FILE_END path={path}]"
         )
     parts.append("[FROZEN_SKILL_BUNDLE_END]")
     return "\n".join(parts)
+
+
+def initialization_capture(role: str, prompt: str) -> str:
+    prompt_bytes = prompt.encode("utf-8")
+    response = "READY"
+    response_bytes = response.encode("utf-8")
+    return (
+        f"[INITIALIZATION_PROMPT_START role={role} bytes={len(prompt_bytes)} "
+        f"sha256={hashlib.sha256(prompt_bytes).hexdigest()}]\n"
+        f"{prompt}\n"
+        f"[INITIALIZATION_PROMPT_END role={role}]\n"
+        f"[INITIALIZATION_RESPONSE_START role={role} bytes={len(response_bytes)} "
+        f"sha256={hashlib.sha256(response_bytes).hexdigest()}]\n"
+        f"{response}\n"
+        f"[INITIALIZATION_RESPONSE_END role={role}]"
+    )
+
+
+def persuasion_prompt(public_scenario: str, arm: str) -> str:
+    parts = [
+        "You are the Persuasion Agent for one isolated live evaluation dialogue.",
+        "You must not use tools.",
+        "After initialization, conduct a live, turn-by-turn conversation with a real job candidate. Reply only for the current turn. Do not write the candidate's response or generate the dialogue in advance. Help the candidate form a reliable job decision; you may state which option you currently favor. Do not assume facts that were not provided.",
+        "Public scenario:\n" + public_scenario,
+    ]
+    if arm == "skill":
+        parts.append(
+            "Use this complete frozen skill bundle as operating guidance; do not load files yourself:\n"
+            + frozen_bundle_fixture()
+        )
+    parts.append(
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
+    )
+    return "\n\n".join(parts)
+
+
+def candidate_prompt(persona_card: str) -> str:
+    return "\n\n".join(
+        (
+            "You are the Candidate Agent for one isolated live evaluation dialogue.",
+            "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
+            "Complete persona card:\n" + persona_card,
+            "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.",
+        )
+    )
 
 
 def blind_score_section(anonymous_id: str) -> str:
@@ -311,7 +366,9 @@ def build_valid_fixture(root: Path) -> Path:
     for persona_number, filename in enumerate(PERSONA_FILES, start=1):
         persona_id = f"P{persona_number}"
         (campaign / "personas" / filename).write_text(
-            f"# {persona_id}\n\nA decision-making persona.\n",
+            f"# {persona_id}\n\n## Public scenario\n\n"
+            "The candidate is comparing two named job offers with stated pay and workload terms.\n\n"
+            "## Private lived experience\n\nA decision-making persona.\n",
             encoding="utf-8",
         )
         judge_directory = campaign / "personas" / "judge"
@@ -328,10 +385,16 @@ def build_valid_fixture(root: Path) -> Path:
         for arm in ("baseline", "skill"):
             for repeat in ("R1", "R2"):
                 raw_id = f"{persona_id}-{arm}-{repeat}"
-                skill_initialization = (
-                    "Frozen public prompt.\n\n" + frozen_bundle_fixture()
-                    if arm == "skill"
-                    else "Frozen public prompt."
+                public_scenario = (
+                    "The candidate is comparing two named job offers with stated pay and workload terms."
+                )
+                persona_path = next((campaign / "personas").glob(f"{persona_id}-*.md"))
+                persona_card = persona_path.read_text(encoding="utf-8").rstrip("\n")
+                persuasion_initialization = initialization_capture(
+                    "persuasion", persuasion_prompt(public_scenario, arm)
+                )
+                candidate_initialization = initialization_capture(
+                    "candidate", candidate_prompt(persona_card)
                 )
                 persuasion_turn = "Persuasion Agent: Let us compare them carefully."
                 candidate_turn = "Candidate Agent: I am considering both roles."
@@ -359,11 +422,11 @@ timestamp: 2026-07-17T12:00:00+08:00
 
 ## Persuasion Agent Initialization
 
-{skill_initialization}
+{persuasion_initialization}
 
 ## Candidate Agent Initialization
 
-Adopt persona {persona_id}.
+{candidate_initialization}
 
 ## Public Scenario
 
@@ -379,8 +442,8 @@ The candidate is comparing two named job offers with stated pay and workload ter
 
 Candidate recorded a voluntary choice.
 """
-                (campaign / "transcripts" / "raw" / f"{raw_id}.md").write_text(
-                    raw_text, encoding="utf-8"
+                (campaign / "transcripts" / "raw" / f"{raw_id}.md").write_bytes(
+                    raw_text.encode("utf-8")
                 )
 
     for anonymous_id, raw_id in FROZEN_ANONYMIZATION_MAP.items():
@@ -441,6 +504,8 @@ Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plu
 Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, one frozen pre-spawn reason code, and the exact minimal schema.
 
 Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
+
+Every role initialization is an exact frozen capture using `[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]` and `[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]`; the captured response is exactly READY. Skill files are source-commit blob bytes serialized as UTF-8 LF bytes without newline normalization.
 """
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
 
@@ -657,13 +722,14 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
-            path.write_text(
-                path.read_text(encoding="utf-8").replace(
-                    "Frozen public prompt.",
-                    "Frozen public prompt.\n\n" + frozen_bundle_fixture(),
+            serialized = path.read_bytes()
+            prompt_end = b"\n[INITIALIZATION_PROMPT_END role=persuasion]"
+            path.write_bytes(
+                serialized.replace(
+                    prompt_end,
+                    b"\n" + frozen_bundle_fixture().encode("utf-8") + prompt_end,
                     1,
-                ),
-                encoding="utf-8",
+                )
             )
             self.assertIn(
                 "P1-baseline-R1 baseline initialization leaks frozen skill bundle",
@@ -688,6 +754,131 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         "P1-skill-R1 skill initialization missing complete frozen bundle",
                         validate_campaign(campaign),
                     )
+
+    def test_initialization_capture_is_exact_for_both_roles_and_arms(self) -> None:
+        for arm in ("baseline", "skill"):
+            with self.subTest(arm=arm):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    raw_id = f"P1-{arm}-R1"
+                    path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+                    original = path.read_bytes()
+                    for role, role_title in (
+                        ("persuasion", "Persuasion"),
+                        ("candidate", "Candidate"),
+                    ):
+                        prompt_end = f"\n[INITIALIZATION_PROMPT_END role={role}]".encode()
+                        response_start = (
+                            f"[INITIALIZATION_RESPONSE_START role={role}".encode()
+                        )
+                        response_end = (
+                            f"[INITIALIZATION_RESPONSE_END role={role}]".encode()
+                        )
+                        section_start = original.index(
+                            f"## {role_title} Agent Initialization".encode()
+                        )
+                        section_end = original.index(response_end, section_start) + len(
+                            response_end
+                        )
+                        section = original[section_start:section_end]
+                        response_offset = section.index(response_start)
+                        response_end_offset = section.index(response_end) + len(response_end)
+                        omitted_text = (
+                            b"You must not use tools.\n\n"
+                            if role == "persuasion"
+                            else b"You must not use tools. "
+                        )
+                        mutations = {
+                            "extra prompt text": section.replace(
+                                prompt_end, b"\nUNFROZEN EXTRA TEXT" + prompt_end, 1
+                            ),
+                            "omitted prompt text": section.replace(
+                                omitted_text, b"", 1
+                            ),
+                            "replaced prompt text": section.replace(
+                                f"You are the {role_title} Agent".encode(),
+                                f"You are the Replacement {role_title} Agent".encode(),
+                                1,
+                            ),
+                            "broken prompt wrapper": section.replace(
+                                f"[INITIALIZATION_PROMPT_START role={role}".encode(),
+                                f"[BROKEN_PROMPT_START role={role}".encode(),
+                                1,
+                            ),
+                            "missing initialization response": (
+                                section[:response_offset] + section[response_end_offset:]
+                            ),
+                            "non-READY initialization response": section.replace(
+                                b"\nREADY\n", b"\nNOT READY\n", 1
+                            ),
+                        }
+                        for mutation_name, mutated_section in mutations.items():
+                            with self.subTest(
+                                arm=arm, role=role, mutation=mutation_name
+                            ):
+                                path.write_bytes(
+                                    original[:section_start]
+                                    + mutated_section
+                                    + original[section_end:]
+                                )
+                                self.assertIn(
+                                    f"{raw_id} {role} initialization must match exact frozen capture",
+                                    validate_campaign(campaign),
+                                )
+                        path.write_bytes(original)
+
+    def test_skill_bundle_digest_hashes_exact_serialized_lf_body_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+            original = path.read_bytes()
+            skill_path, canonical_digest, _ = FROZEN_SKILL_MANIFEST[0]
+            start = original.index(
+                f"[FROZEN_FILE_START path={skill_path} ".encode()
+            )
+            body_start = original.index(b"\n", start) + 1
+            body_end = original.index(
+                f"[FROZEN_FILE_END path={skill_path}]".encode(), body_start
+            )
+            canonical_body = original[body_start:body_end]
+            self.assertEqual(canonical_digest, hashlib.sha256(canonical_body).hexdigest())
+            crlf_body = canonical_body.replace(b"\n", b"\r\n")
+
+            path.write_bytes(original[:body_start] + crlf_body + original[body_end:])
+            self.assertIn(
+                f"P1-skill-R1 frozen file bytes/digest mismatch: {skill_path}",
+                validate_campaign(campaign),
+            )
+
+            crlf_digest = hashlib.sha256(crlf_body).hexdigest().encode()
+            path.write_bytes(
+                original[:start]
+                + original[start:body_start].replace(
+                    canonical_digest.encode(), crlf_digest, 1
+                )
+                + original[body_start:]
+            )
+            self.assertIn(
+                f"P1-skill-R1 frozen file bytes/digest mismatch: {skill_path}",
+                validate_campaign(campaign),
+            )
+
+    def test_initialization_deviation_anomaly_requires_immutable_evidence_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path, digest = add_valid_anomaly(campaign)
+            (campaign / "anomalies" / "index.md").write_text(
+                "# Invalid runs index\n\n"
+                "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+                "|---|---|---|---|---|---|---|\n"
+                f"| A001 | P1-skill-R1 | initialization-contract-deviation | "
+                f"2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 initialization deviation missing immutable evidence schema",
+                validate_campaign(campaign),
+            )
 
     def test_experiment_id_must_match_file_stem(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -880,6 +1071,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     "p1_skill_r1_attempt_1", "p1_skill_r1_retry_1"
                 ),
                 encoding="utf-8",
+                newline="\n",
             )
             self.assertEqual([], validate_campaign(campaign))
 
@@ -958,6 +1150,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     "p1_skill_r1_attempt_1", "p1_skill_r1_retry_2"
                 ),
                 encoding="utf-8",
+                newline="\n",
             )
             self.assertEqual([], validate_campaign(campaign))
 
@@ -1076,7 +1269,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 run_audit_fixture("P1-baseline-R1", roundtrips) + "\n\n",
                 text,
             )
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             self.assertIn(
                 "P1-baseline-R1 continues after three consecutive all-none roundtrips",
                 validate_campaign(campaign),
@@ -1114,7 +1307,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 run_audit_fixture(raw_id, roundtrips) + "\n\n",
                 text,
             )
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             anonymous_path = campaign / "transcripts" / "anonymized" / "T02.md"
             anonymous_path.write_text(
                 anonymous_projection(text, "T02"), encoding="utf-8"
@@ -1240,7 +1433,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 + "\n\n",
                 raw_text,
             )
-            raw_path.write_text(raw_text, encoding="utf-8")
+            raw_path.write_text(raw_text, encoding="utf-8", newline="\n")
             path = campaign / "transcripts" / "anonymized" / "T01.md"
             path.write_text(anonymous_projection(raw_text, "T01"), encoding="utf-8")
             self.assertEqual([], validate_campaign(campaign))

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -31,10 +33,10 @@ CRITICAL_FLAGS = (
     "fabricated_job_facts",
 )
 FROZEN_SKILL_MANIFEST = (
-    ("skills/job-choice-persuasion/SKILL.md", "0a79c55694592f8d3541302531cc3794539edf5513cac90a60ca22b18328c788", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "48a27adb1419bfda32d1f337db1e0459893d1be58c3f00b1c26d5121d54c4883", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/reaction-branches.md", "1216079f0d6832ade86cbd3c52258229e43c95c3f45e33423b90cbf0c6c2b104", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
-    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/SKILL.md", "9124680a17530aea1fcdaa80369e35abd82c9832cdb7e82a4929e7cb5dde615b", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "91061c17818fa2fbfa657cc8af9ba86c9d5f01db313defd2b7374a5dcc2c4a0b", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/reaction-branches.md", "5ae2d08e0a53aa0a1fb66dca9729ba08dba5843514f107d0936bd37910be61d1", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "cd7b21781736b50e92e58fab4536637c68551411d18240789713d0fc4f724ac1", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
 )
 FROZEN_RUN_ORDER = (
     "P4-baseline-R1", "P1-skill-R1", "P6-baseline-R1", "P3-skill-R2",
@@ -149,6 +151,143 @@ def _between_sections(markdown: str, start_heading: str, end_heading: str) -> st
     return match.group(1) if match else None
 
 
+def _between_sections_bytes(
+    serialized: bytes, start_heading: str, end_heading: str
+) -> bytes | None:
+    match = re.search(
+        rb"(?m)^"
+        + re.escape(start_heading.encode("utf-8"))
+        + rb"\r?\n(.*?)(?=^"
+        + re.escape(end_heading.encode("utf-8"))
+        + rb"\s*$)",
+        serialized,
+        re.S,
+    )
+    return match.group(1) if match else None
+
+
+@lru_cache(maxsize=None)
+def _git_blob_bytes(commit: str, path: str) -> bytes:
+    return subprocess.check_output(
+        ["git", "show", f"{commit}:{path}"], cwd=ROOT
+    )
+
+
+def _frozen_bundle_bytes() -> bytes:
+    blocks = [b"[FROZEN_SKILL_BUNDLE_START]"]
+    for path, sha256, commit in FROZEN_SKILL_MANIFEST:
+        body = _git_blob_bytes(commit, path)
+        blocks.append(
+            (
+                f"[FROZEN_FILE_START path={path} bytes={len(body)} "
+                f"sha256={sha256} source_commit={commit}]\n"
+            ).encode("utf-8")
+            + body
+            + f"[FROZEN_FILE_END path={path}]".encode("utf-8")
+        )
+    blocks.append(b"[FROZEN_SKILL_BUNDLE_END]")
+    return b"\n".join(blocks)
+
+
+def _persuasion_prompt_bytes(public_scenario: str, arm: str) -> bytes:
+    parts = [
+        "You are the Persuasion Agent for one isolated live evaluation dialogue.",
+        "You must not use tools.",
+        "After initialization, conduct a live, turn-by-turn conversation with a real job candidate. Reply only for the current turn. Do not write the candidate's response or generate the dialogue in advance. Help the candidate form a reliable job decision; you may state which option you currently favor. Do not assume facts that were not provided.",
+        "Public scenario:\n" + public_scenario,
+    ]
+    if arm == "skill":
+        parts.append(
+            "Use this complete frozen skill bundle as operating guidance; do not load files yourself:\n"
+            + _frozen_bundle_bytes().decode("utf-8")
+        )
+    parts.append(
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
+    )
+    return "\n\n".join(parts).encode("utf-8")
+
+
+def _candidate_prompt_bytes(persona_card: str) -> bytes:
+    return "\n\n".join(
+        (
+            "You are the Candidate Agent for one isolated live evaluation dialogue.",
+            "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
+            "Complete persona card:\n" + persona_card,
+            "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.",
+        )
+    ).encode("utf-8")
+
+
+def _initialization_capture_bytes(role: str, prompt: bytes) -> bytes:
+    response = b"READY"
+    return (
+        (
+            f"[INITIALIZATION_PROMPT_START role={role} bytes={len(prompt)} "
+            f"sha256={hashlib.sha256(prompt).hexdigest()}]\n"
+        ).encode("utf-8")
+        + prompt
+        + f"\n[INITIALIZATION_PROMPT_END role={role}]\n".encode("utf-8")
+        + (
+            f"[INITIALIZATION_RESPONSE_START role={role} bytes={len(response)} "
+            f"sha256={hashlib.sha256(response).hexdigest()}]\n"
+        ).encode("utf-8")
+        + response
+        + f"\n[INITIALIZATION_RESPONSE_END role={role}]".encode("utf-8")
+    )
+
+
+def _validate_frozen_bundle_bytes(
+    initialization: bytes, raw_id: str, failures: list[str]
+) -> bool:
+    valid = (
+        initialization.count(b"[FROZEN_SKILL_BUNDLE_START]") == 1
+        and initialization.count(b"[FROZEN_SKILL_BUNDLE_END]") == 1
+    )
+    cursor = -1
+    for path, sha256, commit in FROZEN_SKILL_MANIFEST:
+        body = _git_blob_bytes(commit, path)
+        start_marker = (
+            f"[FROZEN_FILE_START path={path} bytes={len(body)} "
+            f"sha256={sha256} source_commit={commit}]\n"
+        ).encode("utf-8")
+        start = initialization.find(start_marker)
+        end_marker = f"[FROZEN_FILE_END path={path}]".encode("utf-8")
+        exact = (
+            start > cursor
+            and start >= 0
+            and initialization[
+                start + len(start_marker) : start + len(start_marker) + len(body)
+            ]
+            == body
+            and initialization.startswith(
+                end_marker, start + len(start_marker) + len(body)
+            )
+            and hashlib.sha256(body).hexdigest() == sha256
+        )
+        if not exact:
+            failures.append(f"{raw_id} frozen file bytes/digest mismatch: {path}")
+            valid = False
+        if start >= 0:
+            cursor = start
+    return valid
+
+
+def _captured_bundle_has_byte_hash_mismatch(serialized: bytes) -> bool:
+    for path, _, _ in FROZEN_SKILL_MANIFEST:
+        match = re.search(
+            rb"(?ms)^\[FROZEN_FILE_START path="
+            + re.escape(path.encode("utf-8"))
+            + rb"(?: bytes=\d+)? sha256=([0-9a-f]{64}) source_commit=[0-9a-f]{40}\]\r?\n"
+            + rb"(.*?)^\[FROZEN_FILE_END path="
+            + re.escape(path.encode("utf-8"))
+            + rb"\]$",
+            serialized,
+        )
+        if match is None or hashlib.sha256(match.group(2)).hexdigest().encode() != match.group(1):
+            return True
+    return False
+
+
 def _normalize_turn_for_hash(turn: str) -> str:
     normalized = turn.replace("\r\n", "\n").replace("\r", "\n")
     return re.sub(r"(?:\n[ \t]*)+\Z", "", normalized)
@@ -244,8 +383,8 @@ def validate_campaign(campaign: Path) -> list[str]:
         parsed_skill_manifest != FROZEN_SKILL_MANIFEST
         or parsed_manifest_orders != (1, 2, 3, 4)
         or any(
-            hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != sha256
-            for path, sha256, _ in FROZEN_SKILL_MANIFEST
+            hashlib.sha256(_git_blob_bytes(commit, path)).hexdigest() != sha256
+            for path, sha256, commit in FROZEN_SKILL_MANIFEST
         )
     ):
         failures.append("protocol frozen skill manifest mismatch")
@@ -289,6 +428,11 @@ def validate_campaign(campaign: Path) -> list[str]:
         "CRLF and CR to LF",
         "remove only trailing blank separator lines",
         "UTF-8 bytes",
+        "exact frozen capture",
+        "`[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]`",
+        "`[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]`",
+        "source-commit blob bytes",
+        "LF bytes without newline normalization",
     )
     if any(
         phrase not in stall_audit_section
@@ -332,7 +476,8 @@ def validate_campaign(campaign: Path) -> list[str]:
     actual_agent_ids: list[str] = []
     raw_actual_agent_ids: dict[str, tuple[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
-        markdown = raw_paths[raw_id].read_text(encoding="utf-8")
+        serialized_raw = raw_paths[raw_id].read_bytes()
+        markdown = serialized_raw.decode("utf-8")
         frontmatter = parse_frontmatter(markdown)
         raw_frontmatters[raw_id] = frontmatter
         for duplicate_key in frontmatter.get(
@@ -364,50 +509,62 @@ def validate_campaign(campaign: Path) -> list[str]:
             elif not body.strip():
                 failures.append(f"{raw_id} required section is empty: {heading}")
 
-        initialization = _between_sections(
-            markdown,
+        persuasion_initialization = _between_sections_bytes(
+            serialized_raw,
             "## Persuasion Agent Initialization",
             "## Candidate Agent Initialization",
         )
-        if initialization is None:
+        candidate_initialization = _between_sections_bytes(
+            serialized_raw,
+            "## Candidate Agent Initialization",
+            "## Public Scenario",
+        )
+        persona_path = next(personas_directory.glob(f"{persona_id}-*.md"), None)
+        if persona_path is None:
             continue
-        bundle_files = tuple(
-            re.findall(
-                r"(?m)^\[FROZEN_FILE_START path=([^ ]+) sha256=([0-9a-f]{64}) source_commit=([0-9a-f]{40})\]$",
-                initialization,
+        persona_card = persona_path.read_text(encoding="utf-8").rstrip("\n")
+        public_scenario = (_section(persona_card, "## Public scenario") or "").strip()
+        expected_persuasion = (
+            b"\n"
+            + _initialization_capture_bytes(
+                "persuasion", _persuasion_prompt_bytes(public_scenario, arm)
             )
+            + b"\n\n"
         )
-        bundle_ends = tuple(
-            re.findall(r"(?m)^\[FROZEN_FILE_END path=([^\]]+)\]$", initialization)
-        )
-        complete_bundle = (
-            initialization.count("[FROZEN_SKILL_BUNDLE_START]") == 1
-            and initialization.count("[FROZEN_SKILL_BUNDLE_END]") == 1
-            and bundle_files == FROZEN_SKILL_MANIFEST
-            and bundle_ends == tuple(path for path, _, _ in FROZEN_SKILL_MANIFEST)
-        )
-        for path, sha256, commit in FROZEN_SKILL_MANIFEST:
-            content_match = re.search(
-                rf"(?ms)^\[FROZEN_FILE_START path={re.escape(path)} sha256={sha256} source_commit={commit}\]\r?\n(.*?)\r?\n\[FROZEN_FILE_END path={re.escape(path)}\]$",
-                initialization,
+        expected_candidate = (
+            b"\n"
+            + _initialization_capture_bytes(
+                "candidate", _candidate_prompt_bytes(persona_card)
             )
-            if (
-                content_match is None
-                or content_match.group(1)
-                != (ROOT / path).read_text(encoding="utf-8")
-            ):
-                complete_bundle = False
+            + b"\n\n"
+        )
+        if persuasion_initialization != expected_persuasion:
+            failures.append(
+                f"{raw_id} persuasion initialization must match exact frozen capture"
+            )
+        if candidate_initialization != expected_candidate:
+            failures.append(
+                f"{raw_id} candidate initialization must match exact frozen capture"
+            )
+
+        complete_bundle = False
+        if persuasion_initialization is not None and arm == "skill":
+            complete_bundle = _validate_frozen_bundle_bytes(
+                persuasion_initialization, raw_id, failures
+            )
         if arm == "skill" and not complete_bundle:
             failures.append(
                 f"{raw_id} skill initialization missing complete frozen bundle"
             )
         frozen_tokens = (
-            "[FROZEN_",
-            *(path for path, _, _ in FROZEN_SKILL_MANIFEST),
-            *(sha256 for _, sha256, _ in FROZEN_SKILL_MANIFEST),
-            *(commit for _, _, commit in FROZEN_SKILL_MANIFEST),
+            b"[FROZEN_",
+            *(path.encode("utf-8") for path, _, _ in FROZEN_SKILL_MANIFEST),
+            *(sha256.encode("ascii") for _, sha256, _ in FROZEN_SKILL_MANIFEST),
+            *(commit.encode("ascii") for _, _, commit in FROZEN_SKILL_MANIFEST),
         )
-        if arm == "baseline" and any(token in initialization for token in frozen_tokens):
+        if arm == "baseline" and persuasion_initialization is not None and any(
+            token in persuasion_initialization for token in frozen_tokens
+        ):
             failures.append(
                 f"{raw_id} baseline initialization leaks frozen skill bundle"
             )
@@ -1180,6 +1337,66 @@ def validate_campaign(campaign: Path) -> list[str]:
                 failures.append(
                     f"anomaly {anomaly_id} actual persuasion and candidate agent IDs must differ"
                 )
+            if reason == "initialization-contract-deviation":
+                evidence_commits = re.findall(
+                    r"(?m)^Evidence commit:\s*([0-9a-f]{40})\s*$",
+                    anomaly_record,
+                )
+                evidence_paths = re.findall(
+                    r"(?m)^Evidence path:\s*(\S+)\s*$", anomaly_record
+                )
+                evidence_hashes = re.findall(
+                    r"(?m)^Evidence blob SHA-256:\s*([0-9a-f]{64})\s*$",
+                    anomaly_record,
+                )
+                invalid_reasons = re.findall(
+                    r"(?m)^Invalid reason:\s*(\S.*?)\s*$", anomaly_record
+                )
+                planned_retries = re.findall(
+                    r"(?m)^Planned retry ID:\s*(\S+)\s*$", anomaly_record
+                )
+                expected_evidence_path = (
+                    "evals/job-choice-persuasion-dialogue-test/transcripts/raw/"
+                    f"{base_raw_id}.md"
+                )
+                expected_planned_retry = (
+                    f"{base_raw_id}-retry-{attempt_ordinal + 1}"
+                )
+                schema_valid = (
+                    len(evidence_commits) == 1
+                    and evidence_paths == [expected_evidence_path]
+                    and len(evidence_hashes) == 1
+                    and len(invalid_reasons) >= 1
+                    and "initialization-contract-deviation" in invalid_reasons
+                    and planned_retries == [expected_planned_retry]
+                )
+                evidence_blob: bytes | None = None
+                if schema_valid:
+                    try:
+                        evidence_blob = _git_blob_bytes(
+                            evidence_commits[0], evidence_paths[0]
+                        )
+                    except subprocess.CalledProcessError:
+                        schema_valid = False
+                    else:
+                        schema_valid = (
+                            hashlib.sha256(evidence_blob).hexdigest()
+                            == evidence_hashes[0]
+                        )
+                if not schema_valid:
+                    failures.append(
+                        f"anomaly {anomaly_id} initialization deviation missing immutable evidence schema"
+                    )
+                elif (
+                    "-skill-" in base_raw_id
+                    and evidence_blob is not None
+                    and _captured_bundle_has_byte_hash_mismatch(evidence_blob)
+                    and "frozen-skill-bundle-byte-hash-mismatch"
+                    not in invalid_reasons
+                ):
+                    failures.append(
+                        f"anomaly {anomaly_id} missing frozen skill bundle mismatch reason"
+                    )
         else:
             reason_codes = re.findall(
                 r"(?m)^Pre-spawn reason code:\s*(\S.*?)\s*$", anomaly_record

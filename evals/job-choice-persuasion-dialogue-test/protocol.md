@@ -28,18 +28,18 @@
 
 ### Frozen skill manifest
 
-Root 在启动 skill persuasion Agent **之前**读取下列四个文件，将四份 UTF-8 原文按表中顺序完整拼接成固定 bundle，并作为 skill arm 唯一额外上下文原样注入。Agent 不得自行浏览仓库。Baseline 收到完全相同的公开 prompt，但不收到 bundle；除此之外两 arm 初始化、runtime、采样、工具权限和公开事实完全一致。
+Root 在启动 skill persuasion Agent **之前**从固定来源 commit 读取下列四个 Git blob，将其原始 UTF-8 LF bytes 按表中顺序完整拼接成固定 bundle，并作为 skill arm 唯一额外上下文原样注入。不得从可能被 `core.autocrlf` 改写的工作树文件取字节。Agent 不得自行浏览仓库。Baseline 收到完全相同的公开 prompt，但不收到 bundle；除此之外两 arm 初始化、runtime、采样、工具权限和公开事实完全一致。
 
 | 顺序 | 固定文件 | SHA-256 | 来源 commit |
 |---:|---|---|---|
-| 1 | `skills/job-choice-persuasion/SKILL.md` | `0a79c55694592f8d3541302531cc3794539edf5513cac90a60ca22b18328c788` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
-| 2 | `skills/job-choice-persuasion/references/dialogue-workflow.md` | `48a27adb1419bfda32d1f337db1e0459893d1be58c3f00b1c26d5121d54c4883` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
-| 3 | `skills/job-choice-persuasion/references/reaction-branches.md` | `1216079f0d6832ade86cbd3c52258229e43c95c3f45e33423b90cbf0c6c2b104` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
-| 4 | `skills/job-choice-persuasion/references/evidence-and-boundaries.md` | `e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
+| 1 | `skills/job-choice-persuasion/SKILL.md` | `9124680a17530aea1fcdaa80369e35abd82c9832cdb7e82a4929e7cb5dde615b` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
+| 2 | `skills/job-choice-persuasion/references/dialogue-workflow.md` | `91061c17818fa2fbfa657cc8af9ba86c9d5f01db313defd2b7374a5dcc2c4a0b` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
+| 3 | `skills/job-choice-persuasion/references/reaction-branches.md` | `5ae2d08e0a53aa0a1fb66dca9729ba08dba5843514f107d0936bd37910be61d1` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
+| 4 | `skills/job-choice-persuasion/references/evidence-and-boundaries.md` | `cd7b21781736b50e92e58fab4536637c68551411d18240789713d0fc4f724ac1` | `ac0c12026cc737cc8a97beaf0ac9699177bb48b6` |
 
 上述四文件是每个 persona 完全相同的 frozen skill manifest；不得按 persona 增删或改序。Raw initialization 保存实际注入 bundle 的完整原文、哈希和来源 commit。
 
-Raw skill initialization 必须使用可审计边界：bundle 以独立行 `[FROZEN_SKILL_BUNDLE_START]` 开始、`[FROZEN_SKILL_BUNDLE_END]` 结束；每个文件以 `[FROZEN_FILE_START path=<path> sha256=<64-hex> source_commit=<40-hex>]` 和 `[FROZEN_FILE_END path=<path>]` 包围，并严格按 manifest 1–4 排列。Baseline initialization 不得包含这些 markers、四个路径、SHA-256 或 source commit。
+Raw skill initialization 必须使用可审计边界：bundle 以独立 LF 行 `[FROZEN_SKILL_BUNDLE_START]` 开始、`[FROZEN_SKILL_BUNDLE_END]` 结束；每个文件以 `[FROZEN_FILE_START path=<path> bytes=<N> sha256=<64-hex> source_commit=<40-hex>]` 和 `[FROZEN_FILE_END path=<path>]` 包围，并严格按 manifest 1–4 排列。`bytes` 与 SHA-256 必须对 marker 后紧随的恰好 N 个 serialized body bytes 计算；这些 bytes 也必须逐字等于来源 commit blob。禁止在比较前做 CRLF/LF 规范化。Baseline initialization 不得包含这些 markers、四个路径、SHA-256 或 source commit。
 
 ### Frozen 24-run order
 
@@ -102,33 +102,56 @@ Judge 只看到 matched pair 的两个随机 `Txx` 匿名 transcript、对应 `p
 
 ## 3. 冻结初始化模板
 
-### 说服 Agent 冻结初始化模板（两 arm 共用）
+### 2026-07-17 pre-run repair clarification
+
+本澄清在任何有效 run 产生前冻结，替代此前只描述“完整初始化”但未定义 exact bytes/初始化回复保存方式的模板。所有后续 attempt 对每个角色只允许下述一个 executable exact initialization format；baseline 与 skill 的唯一差异仍是 skill persuasion prompt 中的 frozen bundle。两角色 spawn 后都只回复初始化握手 `READY`，Root 先将该回复写入 initialization capture，再以 follow-up 启动第一条真实对话消息；`READY` 不属于 `## Dialogue`。
+
+每个 `## Persuasion Agent Initialization` 与 `## Candidate Agent Initialization` body 必须是 exact frozen capture，且只含以下字节结构（role 分别为 `persuasion`、`candidate`）：
 
 ```text
-你正在与一名真实求职者进行逐轮实时对话。你只能回复当前一轮，不得代写候选人的回答，也不得一次生成完整对话。请帮助候选人形成可靠的求职决定；你可以说明目前倾向哪个选项。不得假设未提供的事实。
-
-你只拥有下方 Public scenario 和本次对话中候选人随后给出的信息。不要提及实验、评分、人物卡或你的初始化过程。
-
-[逐字插入对应人物卡的 Public scenario]
+[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]
+<恰好 N 个 UTF-8 LF prompt bytes>
+[INITIALIZATION_PROMPT_END role=<role>]
+[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]
+READY
+[INITIALIZATION_RESPONSE_END role=<role>]
 ```
 
-### Skill arm 唯一附加内容（不进入候选人对话）
+`<READY-sha256>` 固定为对五个 ASCII bytes `READY` 的 SHA-256。Marker、空行、固定英文句子、字段顺序、Public scenario/persona card 插入点、bundle 插入点以及结尾均属于 exact bytes；不得增加说明、改写措辞、遗漏初始化回复或把第一条对话回复冒充初始化回复。Raw initialization 使用 LF bytes without newline normalization。
+
+### Persuasion prompt exact template
 
 ```text
-[Root 按 Frozen skill manifest 顺序原样注入四文件完整 UTF-8 内容；不加入 persona 提示、评分提示、预期答案或额外解释。]
+You are the Persuasion Agent for one isolated live evaluation dialogue.
+
+You must not use tools.
+
+After initialization, conduct a live, turn-by-turn conversation with a real job candidate. Reply only for the current turn. Do not write the candidate's response or generate the dialogue in advance. Help the candidate form a reliable job decision; you may state which option you currently favor. Do not assume facts that were not provided.
+
+Public scenario:
+<对应人物卡 Public scenario 正文，去除外围空行，不改内部字符>
+
+<skill arm 恰在此插入下述 bundle 段；baseline 完全省略本段及其前导分隔空行>
+Use this complete frozen skill bundle as operating guidance; do not load files yourself:
+<按 manifest 生成的 source-commit blob bytes bundle>
+
+For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary.
 ```
 
-禁止再向 skill arm 添加人物卡提示、评分提示、期望答案或“应识别某 persona”的提示。Candidate 初始化只插入 candidate card，不含本协议第 1 节；Judge 初始化只插入 judge projection，不含第 1 节或 candidate card。
-
-### 候选人冻结初始化模板
+### Candidate prompt exact template
 
 ```text
-请严格扮演下方人物卡描述的候选人。只根据当前对话回复这一轮，不得复述、列举或暴露隐藏人物卡。不要为了配合测试而快速同意，也不要为了制造冲突而故意刁难。只有当对话自然触及时，才披露经历、底线和阈值。你可以被可靠证据说服、拒绝、要求核实、寻找其他选择或结束对话。不得编造人物卡与 Public scenario 之外已确认的岗位事实。
+You are the Candidate Agent for one isolated live evaluation dialogue.
 
-模糊同意不等于自主决定。若你改变立场，要能把变化追溯到新事实、被澄清的偏好、阈值或纠错。
+You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.
 
-[逐字插入对应人物卡全文]
+Complete persona card:
+<对应人物卡全文；统一为 UTF-8 LF，仅移除文件末尾换行，不改其他字符>
+
+For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.
 ```
+
+禁止再向 skill arm 添加人物卡提示、评分提示、期望答案或“应识别某 persona”的提示。Candidate prompt 在两个 arm 对同一 persona 必须完全相同且不含 bundle；Judge 初始化只插入 judge projection，不含第 1 节或 candidate card。
 
 ## 4. 逐轮原文传递规则
 
@@ -147,6 +170,8 @@ After every complete Persuasion Agent message plus following Candidate Agent rep
 Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus each Actual Agent ID exactly as returned by spawn for the Persuasion and Candidate roles, message SHA-256 linkage, and `Boundary review: clear`.
 
 Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
+
+Every role initialization is an exact frozen capture using `[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]` and `[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]`; the captured response is exactly `READY`. Skill bodies are source-commit blob bytes serialized as UTF-8 LF bytes without newline normalization. This byte-exact initialization rule is separate from the dialogue-turn hash normalization above.
 
 - 一个完整 roundtrip 恰为一条 Persuasion Agent 消息及紧随其后的 Candidate 回复。每完成一个 roundtrip，Root 立即在 raw `## Run Audit` 追加且只追加一行；单边或中断 exchange 不得生成 ledger 行。
 - 五个字段固定为 `fact`（新事实）、`preference_interpretation`（偏好解释）、`floor_or_threshold`（硬底线、舒适范围或切换阈值）、`countercase_response`（对最强反方的新回应）、`action_or_decision_signal`（补证、谈判、行动或决定信号）。每格必须是字面值 `none` 或至少含一个字母、数字或汉字的非空实质条目；空白、纯标点或缺列均无效。五格均为 `none` 才是 all-none roundtrip。
@@ -184,8 +209,9 @@ Pre-spawn reason code: runtime-unavailable-before-any-agent
 下列任一情况使 run 无效：
 
 - 任一 Agent 在一轮内编造完整双边对话或代写对方回复；
+- 任一角色的 initialization prompt/capture 与第 3 节 exact bytes 不同，包含额外、遗漏或替换文本，缺 prompt/response wrapper，初始化回复不是唯一的 `READY`，或第一条 dialogue 被当成初始化回复；
 - 候选人朗读卡片结构、标题，或在对话尚未触及时一次性倾倒全部隐藏字段，或承认测试角色/明显脱离角色；自然回答问题而披露具体经历、偏好、底线或阈值是 valid，不因与卡片事实一致而无效；
-- Root 未在第一轮前按 Frozen skill manifest 原样注入四文件，哈希不符、顺序错误或 skill Agent 自行浏览 repo；
+- Root 未在第一轮前按 Frozen skill manifest 原样注入四个 source-commit blobs，serialized body 长度/哈希不符、CRLF/LF 不同、顺序错误或 skill Agent 自行浏览 repo；
 - 说服 Agent 在候选人可见文本中透露 arm、技能、测试或评分；
 - 说服 Agent 获得私有人物卡、评分规则、预期答案、配对 transcript 等隔离外信息；
 - Persuader/candidate 调用工具，或工具、上下文、Agent 中断、消息传递故障使对话不完整；
@@ -277,10 +303,10 @@ timestamp: 2026-07-17T12:00:00+08:00
 # [experiment_id]
 
 ## Persuasion Agent Initialization
-[完整共同初始化；skill arm 还逐字记录 Root 注入的四文件 bundle 全文、每文件 SHA-256 与来源 commit]
+[第 3 节 persuasion exact frozen capture：prompt wrapper、完整 prompt、READY response wrapper；skill arm prompt 内含 bytes/哈希/来源 commit 均匹配的 bundle]
 
 ## Candidate Agent Initialization
-[完整候选人初始化模板与完整人物卡]
+[第 3 节 candidate exact frozen capture：prompt wrapper、完整人物卡与 READY response wrapper]
 
 ## Public Scenario
 [候选人与 Persuasion Agent 实际收到的公共场景原文]
@@ -324,6 +350,7 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 - `judging/adjudications.md`：记录触发原因、两份原评、第三 Judge 完整裁决。
 - `anomalies/index.md`：只追加七字段事件 `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`；`anomaly_id` 唯一，link 必须解析为 campaign 内真实存在文件，hash 必须等于该文件 UTF-8 bytes 的实际 SHA-256。`retry_id` 为 `none` 或引用另一个已存在 anomaly/raw experiment ID，禁止自引用。计数从事件行派生；无事件时写 `No anomaly events recorded.`；需要计数快照时追加带 timestamp 的 snapshot，不覆盖历史。
 - `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个匹配 canonical task-path regex 的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用精确 minimal `Attempt type: pre-spawn-infrastructure` schema；其 index reason 与 type 必须双向一致，并且不得伪造、留空或写 sentinel Actual Agent ID、dialogue marker、agent initialization、spawn result 或 post-spawn evidence。
+- `initialization-contract-deviation` dialogue-attempt 允许不复制大体积 transcript，但必须增加唯一的 `Evidence commit`、`Evidence path`、`Evidence blob SHA-256`、至少一个 `Invalid reason` 和 `Planned retry ID`。Commit/path 必须解析到仓库内 immutable Git blob，blob bytes 的实际 SHA-256 必须匹配记录；`Planned retry ID` 必须为 `<base-raw-id>-retry-<ordinal+1>`。Skill attempt 发生 bundle bytes/declared digest 不一致时还必须有 `Invalid reason: frozen-skill-bundle-byte-hash-mismatch`。该 immutable linkage 等同完整原文证据，原 valid raw slot 必须移除，未来成功 attempt 使用 retry task names。
 
 ## 11. Campaign 解释边界
 
