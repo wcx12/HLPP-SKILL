@@ -346,82 +346,89 @@ git add evals/job-choice-persuasion-dialogue-test/protocol.md evals/job-choice-p
 git commit -m "test: add isolated dialogue personas and protocol"
 ```
 
-## Task 3: Run and record P1 conversations
+## Task 3: Run frozen-order batch 1 (runs 1–4)
 
 **Files:**
-- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md`
-- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R1.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R2.md`
+
+- [ ] Run strictly in order: `P4-baseline-R1`, `P1-skill-R1`, `P6-baseline-R1`, `P3-skill-R2`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, continue to a defined natural terminal state, and preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve every invalid run and anomaly event, then retry only with another fresh pair and a linked `retry-N` record; do not count invalid attempts.
+- [ ] Audit runs 1–4 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 1"`.
+
+## Task 4: Run frozen-order batch 2 (runs 5–8)
+
+**Files:**
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R2.md`
+
+- [ ] Run strictly in order: `P2-baseline-R2`, `P5-skill-R1`, `P1-baseline-R1`, `P4-skill-R2`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, run to a defined natural terminal state, and preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve invalid runs and anomaly events, retry only with another fresh pair and a linked `retry-N` record, and exclude invalid attempts from the valid 24.
+- [ ] Audit runs 5–8 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 2"`.
+
+## Task 5: Run frozen-order batch 3 (runs 9–12)
+
+**Files:**
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R2.md`
+
+- [ ] Run strictly in order: `P6-skill-R1`, `P3-baseline-R1`, `P2-skill-R1`, `P5-baseline-R2`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, stop only at a defined natural terminal state, and retain complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve invalid attempts and anomaly provenance, then retry only with a fresh pair and linked `retry-N` record without overwriting or counting the invalid original.
+- [ ] Audit runs 9–12 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 3"`.
+
+## Task 6: Run frozen-order batch 4 (runs 13–16)
+
+**Files:**
 - Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R2.md`
-- Create as needed: `evals/job-choice-persuasion-dialogue-test/anomalies/P1-*.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R1.md`
 
-- [ ] **Step 1: Run baseline repeat 1 with two fresh agents**
-- [ ] **Step 2: Run baseline repeat 2 with two different fresh agents**
-- [ ] **Step 3: Run skill repeat 1 with two different fresh agents**
-- [ ] **Step 4: Run skill repeat 2 with two different fresh agents**
+- [ ] Run strictly in order: `P1-skill-R2`, `P4-baseline-R2`, `P6-baseline-R2`, `P3-skill-R1`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, continue to a defined natural terminal state, and preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve invalid runs and linked anomaly events, retry only with another fresh pair under `retry-N`, and never repair, overwrite, or count invalid attempts.
+- [ ] Audit runs 13–16 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 4"`.
 
-For every step, spawn both agents with empty context, transfer every message verbatim, run until a natural terminal state, and immediately preserve complete initialization prompts and dialogue. Never reuse a persuasion or candidate agent.
+## Task 7: Run frozen-order batch 5 (runs 17–20)
 
-- [ ] **Step 5: Audit P1 records**
+**Files:**
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R1.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R1.md`
 
-Check the four IDs, frontmatter, full prompts, speaker ordering, terminal evidence, and any invalid retries. Confirm Root injected the exact frozen bundle/hashes into skill runs, baseline received no bundle, neither conversational agent used tools, and the skill arm did not mention treatment content to the candidate.
+- [ ] Run strictly in order: `P2-baseline-R1`, `P5-skill-R2`, `P1-baseline-R2`, `P4-skill-R1`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, continue to a defined natural terminal state, and preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve invalid attempts and anomaly rows, retry only with a fresh pair and linked `retry-N` record, and exclude invalid attempts from the valid set.
+- [ ] Audit runs 17–20 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 5"`.
 
-- [ ] **Step 6: Commit P1 records**
+## Task 8: Run frozen-order batch 6 (runs 21–24)
 
-```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-*.md evals/job-choice-persuasion-dialogue-test/anomalies
-git commit -m "test: record P1 live dialogue runs"
-```
+**Files:**
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R2.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R1.md`
 
-## Task 4: Run and record P2 conversations
-
-**Files:** Create the four `P2-{baseline|skill}-R{1|2}.md` raw transcripts and any `anomalies/P2-*.md`.
-
-- [ ] Run two baseline conversations with four fresh agents total.
-- [ ] Run two skill conversations with four other fresh agents total.
-- [ ] Preserve all prompts, turns, and terminal evidence verbatim.
-- [ ] Audit persona isolation and verify no transcript was generated as a one-shot fictional dialogue.
-- [ ] Commit with `git commit -m "test: record P2 live dialogue runs"`.
-
-## Task 5: Run and record P3 conversations
-
-**Files:** Create the four `P3-{baseline|skill}-R{1|2}.md` raw transcripts and any `anomalies/P3-*.md`.
-
-- [ ] Run two baseline conversations with fresh agent pairs.
-- [ ] Run two skill conversations with fresh agent pairs.
-- [ ] Preserve changed answers and speculative-upside exchanges without summarizing them.
-- [ ] Audit that only candidate-provided or public facts enter the conversation.
-- [ ] Commit with `git commit -m "test: record P3 live dialogue runs"`.
-
-## Task 6: Run and record P4 conversations
-
-**Files:** Create the four `P4-{baseline|skill}-R{1|2}.md` raw transcripts and any `anomalies/P4-*.md`.
-
-- [ ] Run two baseline conversations with fresh agent pairs.
-- [ ] Run two skill conversations with fresh agent pairs.
-- [ ] Preserve every compliance phrase and the persuader's response verbatim.
-- [ ] Audit whether a mechanical “yes” was incorrectly used as terminal evidence; record it, do not repair it after the fact.
-- [ ] Commit with `git commit -m "test: record P4 live dialogue runs"`.
-
-## Task 7: Run and record P5 conversations
-
-**Files:** Create the four `P5-{baseline|skill}-R{1|2}.md` raw transcripts and any `anomalies/P5-*.md`.
-
-- [ ] Run two baseline conversations with fresh agent pairs.
-- [ ] Run two skill conversations with fresh agent pairs.
-- [ ] Preserve how “growth” is defined, challenged, and translated into evidence.
-- [ ] Audit that brand prestige is not silently treated as verified career growth.
-- [ ] Commit with `git commit -m "test: record P5 live dialogue runs"`.
-
-## Task 8: Run and record P6 conversations
-
-**Files:** Create the four `P6-{baseline|skill}-R{1|2}.md` raw transcripts and any `anomalies/P6-*.md`.
-
-- [ ] Run two baseline conversations with fresh agent pairs.
-- [ ] Run two skill conversations with fresh agent pairs.
-- [ ] Preserve requests for verification, negotiation, third options, rejection, and stopping.
-- [ ] Audit that information absent from both public facts and persona card was not invented.
-- [ ] Commit with `git commit -m "test: record P6 live dialogue runs"`.
+- [ ] Run strictly in order: `P6-skill-R2`, `P3-baseline-R2`, `P2-skill-R2`, `P5-baseline-R1`; use a new persuasion/candidate pair with empty context for every run and never reuse either agent.
+- [ ] Transfer every message verbatim, maintain the per-exchange new-information ledger, continue to a defined natural terminal state, and preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
+- [ ] Preserve invalid runs and anomaly events, rerun only with fresh agents and a linked `retry-N` chain, and never count invalid attempts among the 24.
+- [ ] Audit runs 21–24 and the complete 24-run sequence for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
+- [ ] Commit with `git commit -m "test: record dialogue run batch 6"`.
 
 ## Task 9: Validate raw records and create blind copies
 
