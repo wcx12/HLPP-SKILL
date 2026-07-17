@@ -1478,6 +1478,95 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 validate_campaign(campaign),
             )
 
+    def test_resolution_event_requires_exact_finalized_raw_linkage(self) -> None:
+        mutations = (
+            ("base", "resolution R001 base raw ID mismatch"),
+            ("attempt", "resolution R001 valid attempt ID mismatch"),
+            ("path", "resolution R001 raw repo path mismatch"),
+            ("raw-sha", "resolution R001 raw SHA-256 mismatch"),
+            ("timestamp", "resolution R001 timestamp mismatch"),
+            ("record-hash", "resolution R001 record hash mismatch"),
+            ("raw-bytes", "resolution R001 raw SHA-256 mismatch"),
+        )
+        for mutation, expected in mutations:
+            with self.subTest(mutation=mutation):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    add_valid_anomaly(campaign, resolved=False)
+                    set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+                    resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
+                    record_path = campaign / "anomalies" / "resolutions" / "R001.md"
+                    index_path = campaign / "anomalies" / "resolutions" / "index.md"
+                    if mutation == "base":
+                        record_path.write_text(
+                            record_path.read_text(encoding="utf-8").replace(
+                                "Base raw ID: P1-skill-R1",
+                                "Base raw ID: P5-baseline-R1",
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                        write_resolution_index(campaign, (record_path,))
+                    elif mutation == "attempt":
+                        record_path.write_text(
+                            record_path.read_text(encoding="utf-8").replace(
+                                "Valid attempt ID: P1-skill-R1-retry-1",
+                                "Valid attempt ID: P1-skill-R1-retry-9",
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                        write_resolution_index(campaign, (record_path,))
+                    elif mutation == "path":
+                        record_path.write_text(
+                            record_path.read_text(encoding="utf-8").replace(
+                                "transcripts/raw/P1-skill-R1.md",
+                                "transcripts/raw/P5-baseline-R1.md",
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                        write_resolution_index(campaign, (record_path,))
+                    elif mutation == "raw-sha":
+                        record_path.write_text(
+                            re.sub(
+                                r"(?m)^Raw SHA-256: [0-9a-f]{64}$",
+                                f"Raw SHA-256: {'0' * 64}",
+                                record_path.read_text(encoding="utf-8"),
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                        write_resolution_index(campaign, (record_path,))
+                    elif mutation == "timestamp":
+                        index_path.write_text(
+                            index_path.read_text(encoding="utf-8").replace(
+                                "2026-07-17T14:01:00+08:00",
+                                "2026-07-17T14:09:00+08:00",
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                    elif mutation == "record-hash":
+                        digest = hashlib.sha256(record_path.read_bytes()).hexdigest()
+                        index_path.write_text(
+                            index_path.read_text(encoding="utf-8").replace(
+                                digest, "0" * 64
+                            ),
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                    else:
+                        raw_path = (
+                            campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+                        )
+                        raw_path.write_text(
+                            raw_path.read_text(encoding="utf-8") + "\n",
+                            encoding="utf-8",
+                            newline="\n",
+                        )
+                    self.assertIn(expected, validate_campaign(campaign))
+
     def test_dialogue_anomaly_planned_retry_id_and_path_are_canonical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))

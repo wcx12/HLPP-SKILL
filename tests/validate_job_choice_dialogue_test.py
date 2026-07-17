@@ -1758,6 +1758,31 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(
                 f"resolution {resolution_id} is premature without same-base valid raw"
             )
+            continue
+        if (
+            base_raw_id != anomaly_base_raw_id
+            or record_base_raw_id != anomaly_base_raw_id
+        ):
+            failures.append(f"resolution {resolution_id} base raw ID mismatch")
+        expected_attempt_id = raw_attempt_ids[anomaly_base_raw_id]
+        if (
+            valid_attempt_id != expected_attempt_id
+            or record_attempt_id != expected_attempt_id
+        ):
+            failures.append(f"resolution {resolution_id} valid attempt ID mismatch")
+        expected_raw_repo_path = (
+            "evals/job-choice-persuasion-dialogue-test/transcripts/raw/"
+            f"{anomaly_base_raw_id}.md"
+        )
+        if record_raw_path != expected_raw_repo_path:
+            failures.append(f"resolution {resolution_id} raw repo path mismatch")
+        expected_raw_sha256 = hashlib.sha256(
+            raw_paths[anomaly_base_raw_id].read_bytes()
+        ).hexdigest()
+        if record_raw_sha256 != expected_raw_sha256:
+            failures.append(f"resolution {resolution_id} raw SHA-256 mismatch")
+        if record_timestamp != timestamp:
+            failures.append(f"resolution {resolution_id} timestamp mismatch")
 
     for anomaly_id, (base_raw_id, attempt_type) in sorted(anomaly_metadata.items()):
         resolution_count = len(resolutions_by_anomaly.get(anomaly_id, []))
