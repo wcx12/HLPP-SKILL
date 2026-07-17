@@ -33,7 +33,7 @@ Signed tags, protected-branch attestations, or a CI transparency service can res
 
 ## Git preconditions and trust root
 
-Validation must run inside a real Git worktree. The validator resolves the repository root through Git, proves that the campaign path is inside that repository, and reads committed blobs rather than checkout-normalized files. Filesystem-only final validation is invalid.
+Validation must run inside a real Git worktree. The validator resolves the repository root through Git, proves that the campaign path is inside that repository, and reads committed blobs rather than checkout-normalized files. Filesystem-only final validation is invalid. Worktree-byte equality is trustworthy only when the mandatory repository-root line-ending attribute defined below is active and verified.
 
 The full legacy anchor is:
 
@@ -44,6 +44,39 @@ b1eeb5485773256bf9fae31b7235c28df15bc481
 The validator requires this commit to exist and be an ancestor of `HEAD`. This is the correct migration boundary because earlier commits deliberately changed the anomaly-index schema, prose, event hashes, and legacy anomaly evidence. Those pre-anchor corrections are not treated as append-only campaign history.
 
 All Git timestamps use committer time, not author time. All event and raw timestamps must be timezone-aware and are compared after conversion to UTC. Blob comparisons use exact Git object bytes and never apply line-ending or Unicode normalization.
+
+## Windows byte determinism and canonical encoding
+
+Before the Architecture v3 scaffold is activated or any new A/R event or finalized raw is committed, the repository root must contain this effective attribute rule, or a byte-for-byte equivalent rule with the same scope and effect:
+
+```gitattributes
+evals/job-choice-persuasion-dialogue-test/** text eol=lf
+```
+
+The rule is committed in a dedicated prerequisite migration commit. It applies recursively to every current and future campaign artifact. No later `.gitattributes`, nested attribute file, or more-specific rule may override `text` or `eol=lf` for a campaign path. The validator runs `git check-attr text eol -- <path>` for every tracked or pending campaign file and requires `text: set` and `eol: lf`.
+
+Every campaign text artifact uses strict UTF-8 without a BOM and LF line endings. Schema-controlled evidence, ledgers, records, raws, protocol fixtures, and other Markdown artifacts under the campaign must decode as strict UTF-8, must not begin with UTF-8 BOM bytes, and must contain no carriage-return byte (`0x0d`). No current campaign artifact is exempt. A future non-text artifact requires a separately approved design amendment rather than an attribute override.
+
+Git status alone is insufficient because clean/smudge filters can make CRLF worktree bytes appear clean. Wherever this design requires a worktree file to equal a Git blob, the validator compares its raw filesystem bytes directly with `HEAD:<path>` Git blob bytes after verifying the effective attributes.
+
+### Safe attribute migration and renormalization
+
+The attribute migration starts from a clean scoped worktree and index. Untracked campaign files are an error. Add the root rule, stage it, then run scoped renormalization only for `evals/job-choice-persuasion-dialogue-test/**`. Inspect staged paths and exact staged blobs before committing.
+
+Because existing committed campaign blobs are already the evidence baseline, renormalization must stage no change to any existing campaign file. The prerequisite commit's changed-file set must contain only the repository-root `.gitattributes`. Any staged campaign blob change or any path outside `.gitattributes` is an unexpected migration and must abort the commit for investigation; it must never be accepted as a mass line-ending repair.
+
+After the attribute commit, normalize the current worktree safely only after reconfirming that tracked scoped files have no user changes. Re-materialize each tracked campaign file from its unchanged index blob under the new attribute, without touching untracked files or any path outside the campaign. Then require direct raw-byte equality between every scoped filesystem file and its Git blob and require clean scoped and repository status. This refresh is a worktree normalization step, not a blob rewrite.
+
+### Disposable Windows checkout proof
+
+Before scaffold activation, create a fresh disposable checkout or detached worktree at the attribute commit with `core.autocrlf=true`. In that fresh checkout:
+
+1. Run `git check-attr text eol` for every tracked campaign path and require `text: set` and `eol: lf`.
+2. Compare each campaign filesystem file's raw bytes directly with its Git blob and require exact equality.
+3. Require strict UTF-8, no BOM, and no CR bytes for every campaign text file.
+4. Require `git status --porcelain` to be empty.
+
+Remove the disposable checkout only after recording the successful commands and commit under test. Failure blocks scaffold activation and all new campaign events.
 
 ## Legacy evidence anchoring
 
@@ -169,9 +202,15 @@ If commit 1 introduces no dialogue anomalies and no earlier unresolved dialogue 
 
 ## Migration and event commit workflow
 
+### Line-ending prerequisite migration
+
+First commit the repository-root `.gitattributes` rule in its own commit using the safe renormalization procedure. Verify that this commit changes only `.gitattributes`, that all pre-existing campaign Git blobs remain unchanged, and that no path outside the attribute file changed. Normalize and byte-check the current worktree, then pass the fresh disposable checkout proof with `core.autocrlf=true`.
+
+The attribute commit must be an ancestor of the scaffold activation commit and every post-Architecture-v3 A record, R record, index row, and finalized raw. Missing, ineffective, later-introduced, or overridden attributes invalidate activation and subsequent evidence.
+
 ### Architecture v3 migration
 
-One migration commit updates the validator, tests, protocol, superseded documentation, and execution instructions. It activates the one shared exact-LF canonical anomaly-index scaffold and may canonicalize only the old non-event prose. The anchored header and A001 through A004 row bytes remain unchanged, and no earlier post-anchor commit may have changed the scaffold. No dialogue or new event is created by the migration.
+After the line-ending prerequisite is committed and verified, one migration commit updates the validator, tests, protocol, superseded documentation, and execution instructions. It activates the one shared exact-LF canonical anomaly-index scaffold and may canonicalize only the old non-event prose. The anchored header and A001 through A004 row bytes remain unchanged, and no earlier post-anchor commit may have changed the scaffold. No dialogue or new event is created by the migration.
 
 ### Batch commit 1: raw and anomaly evidence
 
@@ -198,12 +237,17 @@ Implementation must remove all contradictory operational instructions while pres
 - The attempt-identity and resolution-event designs must reference Architecture v3 for Git anchoring, two-commit ordering, and timestamps.
 - The protocol and dialogue execution Tasks 3 through 8 must require a Git worktree, both validation phases, the two batch commits, timestamp order, serialized index history, and exact record/link sets.
 - The anomaly-index scaffold receives its one-time canonical correction to the exact shared LF-byte constant without changing the anchored header or legacy event rows. The protocol fixture and validator reference that same constant rather than duplicate its wording.
+- Repository instructions must require the root `.gitattributes` LF rule, safe scoped renormalization with no evidence-blob rewrite, direct worktree/blob byte comparison, and the disposable `core.autocrlf=true` checkout proof before activation.
 
 ## Validation and mutation-test requirements
 
 Implementation testing must cover at least:
 
 - missing, unknown, or non-ancestor legacy anchor;
+- missing root `.gitattributes`, absent `text`, wrong `eol`, `eol=crlf`, an over-narrow pattern that misses nested campaign files, a later or nested overriding rule, or an attribute commit that does not precede activation/evidence;
+- unsafe renormalization that changes an existing campaign blob, stages a path outside `.gitattributes`, or silently rewrites evidence, plus safe renormalization that leaves all existing blobs unchanged;
+- strict-UTF-8 failure, UTF-8 BOM, any CR byte, CRLF scaffold/event bytes, or a worktree file whose raw bytes differ from its Git blob despite clean porcelain status;
+- a fresh disposable checkout with `core.autocrlf=true` that has wrong `git check-attr` output, filesystem/blob byte inequality, CR/BOM bytes, or dirty status, plus the passing deterministic checkout case;
 - a post-anchor changed, changed-then-reverted, missing, deleted, renamed, or re-added legacy A001–A004 path, plus a changed legacy header or event row;
 - a missing, duplicate, premature, or non-unique scaffold activation, an earlier post-anchor scaffold mutation, a scaffold byte/line-ending mismatch, or a post-activation scaffold change;
 - a changed-then-reverted A or R record;
