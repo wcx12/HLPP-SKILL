@@ -166,6 +166,8 @@ Create `DialogueGitHistoryTests` with these exact methods:
 - `test_discovers_repo_and_requires_anchor_ancestor`
 - `test_reads_exact_blob_and_committer_time`
 - `test_lists_all_ancestry_path_versions_in_order`
+- `test_ancestry_order_is_topological_with_skewed_committer_dates`
+- `test_merge_dag_versions_keep_every_parent_before_its_child`
 - `test_first_add_rejects_delete_and_readd`
 - `test_effective_attributes_require_text_and_lf`
 - `test_checkout_verifier_rejects_bom_cr_and_blob_mismatch`
@@ -192,7 +194,7 @@ In `tests/dialogue_git_history.py`, create immutable `GitRepo(root: Path)` with 
 | `blob(commit, relative_path)` | exact blob bytes or `None` when the path is absent |
 | `blob_oid(commit, relative_path)` | blob OID or `None` |
 | `is_ancestor(older, newer="HEAD")` | boolean from `git merge-base --is-ancestor` |
-| `ancestry_commits(anchor, head="HEAD")` | ordered tuple containing anchor then every `--ancestry-path --reverse` descendant through head |
+| `ancestry_commits(anchor, head="HEAD")` | ordered tuple containing anchor then every `--topo-order --reverse --ancestry-path` descendant through head, with each parent before its child |
 | `path_versions(anchor, relative_path, head="HEAD")` | `(commit, blob-or-None)` for every ancestry commit, including versions where the path did not change |
 | `first_post_anchor_add(anchor, relative_path, head="HEAD")` | unique first absent-to-present descendant commit, or `None` |
 | `committer_time(commit)` | timezone-aware UTC `datetime` from `%cI` |
@@ -202,8 +204,9 @@ In `tests/dialogue_git_history.py`, create immutable `GitRepo(root: Path)` with 
 Implementation rules:
 
 - call Git with argument lists and `cwd=self.root`, never shell-built command strings;
-- use `git rev-list --ancestry-path --reverse <anchor>..HEAD` for reachable chronological candidates;
+- use exactly `git rev-list --topo-order --reverse --ancestry-path <anchor>..HEAD` for reachable candidates;
 - include the anchor explicitly when a check begins at the anchor;
+- build tests whose committer dates run backward and whose history contains a merge DAG; require every reachable parent to appear before its child regardless of date skew;
 - use `git cat-file -e <commit>:<path>` before `git cat-file blob` to represent absence as `None`;
 - parse `%cI` with `datetime.fromisoformat()` and normalize to UTC;
 - call `git check-attr -z text eol -- <path>` and parse NUL-delimited triples;
@@ -514,7 +517,8 @@ Add tests for:
 - S1 committed raw plus exactly one pending R pair for every resolvable dialogue anomaly;
 - S1 missing/partial R set and final-mode rejection during the raw-to-R gap;
 - S2 after R commit with exact cardinality and clean history;
-- zero-R commit 1 entering S2 directly and an empty commit 2 being rejected;
+- zero-R commit 1 entering S2 directly with the operator workflow skipping commit 2;
+- an empty commit whose subject is exactly `test: resolve dialogue run batch N` and whose first parent subject is `test: record dialogue run batch N` being rejected, while an unrelated empty commit is ignored;
 - malformed provisional commit 1 remaining reachable versus a pre-share replacement before any R.
 
 - [ ] **Step 2: Run RED state tests**
@@ -524,7 +528,8 @@ python -m unittest `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_s0_accepts_pending_raw_and_a_pairs_only `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_s1_requires_complete_pending_r_set_and_cannot_final `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_s2_requires_committed_resolutions_and_clean_history `
-  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_zero_r_commit1_enters_s2_without_empty_commit2 `
+  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_zero_r_batch_skips_resolution_commit `
+  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_empty_resolution_batch_commit_is_rejected_without_rejecting_unrelated_empty_commit `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_bad_provisional_commit1_cannot_remain_reachable
 ```
 
@@ -543,7 +548,9 @@ else:
     state = CampaignState.S2
 ```
 
-Then apply state-specific invariants rather than treating the snippet as sufficient classification. PRECOMMIT accepts valid S0 or S1 and reports pending anchors. FINAL accepts only S2, clean scope, exact worktree/blob bytes, and complete committed cardinality. Detect an empty resolution-only commit by comparing its tree to its parent and reject it in the zero-R path.
+Then apply state-specific invariants rather than treating the snippet as sufficient classification. PRECOMMIT accepts valid S0 or S1 and reports pending anchors. FINAL accepts only S2, clean scope, exact worktree/blob bytes, and complete committed cardinality.
+
+Do not infer resolution intent from identical trees alone. An unrelated empty Git commit is outside campaign evidence and must not fail validation. Mechanically reject an empty commit only when all of these are true: its subject full-matches `test: resolve dialogue run batch ([1-6])`; its first parent's subject equals `test: record dialogue run batch <same N>`; and its tree equals its first parent's tree or it adds no R record/index row. The operator workflow independently forbids creating this commit for a zero-R batch.
 
 - [ ] **Step 4: Run GREEN state tests and all Architecture v3 focused tests**
 
@@ -577,7 +584,7 @@ git commit -m "test: model campaign commit states"
 
 - [ ] **Step 1: Add RED documentation-contract tests**
 
-Require all named documents to reference the v3 design and forbid active instructions that mutate/backfill A `retry_id`. Require protocol and Tasks 3–8 to contain `.gitattributes`, PRECOMMIT/S0, commit 1, S1, commit 2, S2, zero-R, finalized-add timestamp, same-commit record/row, and exact-set requirements.
+Require all named documents to reference the v3 design and forbid active instructions that mutate/backfill A `retry_id`. Require protocol and Tasks 3–8 to contain `.gitattributes`, PRECOMMIT/S0, commit 1, S1, commit 2, S2, zero-R, finalized-add timestamp, same-commit record/row, and exact-set requirements. Add separate tests named `test_pending_live_scaffold_bytes_and_legacy_rows_are_valid` and `test_live_scaffold_activation_is_unique_after_commit`; the first reads worktree bytes without requiring a history activation, while the second reads only committed history.
 
 - [ ] **Step 2: Run RED documentation tests**
 
@@ -585,7 +592,8 @@ Require all named documents to reference the v3 design and forbid active instruc
 python -m unittest `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_all_superseded_docs_point_to_v3 `
   tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_freezes_two_commit_state_machine `
-  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_batch_tasks_require_precommit_commit1_r_commit2_final
+  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_batch_tasks_require_precommit_commit1_r_commit2_final `
+  tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_pending_live_scaffold_bytes_and_legacy_rows_are_valid
 ```
 
 Expected: failures on original design and attempt-identity plan contradictions.
@@ -606,14 +614,14 @@ Replace only the anomaly index heading/prose/header prefix with `ANOMALY_INDEX_V
 
 Use explicit supersession paragraphs, not silent deletion of historical rationale. Every active rule says A `retry_id` is literal `none` forever and R events are sole resolution truth. Add the Git-force-rewrite limitation and protected-remote recommendation.
 
-Before continuing, prove legacy record blobs remain unchanged and the four current row lines equal the anchor row bytes through the focused test:
+Before continuing, prove legacy record blobs remain unchanged and validate the uncommitted scaffold bytes, exact LF encoding, protocol fixture, and four anchor row bytes without asking Git history to find an activation commit:
 
 ```powershell
 git diff b1eeb5485773256bf9fae31b7235c28df15bc481 -- evals/job-choice-persuasion-dialogue-test/anomalies/A001.md evals/job-choice-persuasion-dialogue-test/anomalies/A002.md evals/job-choice-persuasion-dialogue-test/anomalies/A003.md evals/job-choice-persuasion-dialogue-test/anomalies/A004.md
-python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_legacy_rows_match_anchor_bytes -v
+python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_pending_live_scaffold_bytes_and_legacy_rows_are_valid tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_scaffold_fixture_matches_validator_bytes -v
 ```
 
-Expected: Git diff has no output and the row test passes.
+Expected: Git diff has no output; pending byte/row and protocol fixture tests pass. Do not run the unique activation/history test before committing.
 
 - [ ] **Step 5: Rewrite each of Tasks 3–8 completely**
 
@@ -630,11 +638,11 @@ Each batch task must independently list this sequence:
 
 Retain frozen run order, transcript files, agent isolation, anomaly evidence, and no-turn-cap rules.
 
-- [ ] **Step 6: Run GREEN documentation tests, live history checks, and contradiction scan**
+- [ ] **Step 6: Run GREEN documentation and pending-scaffold checks**
 
 ```powershell
 python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_all_superseded_docs_point_to_v3 tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_freezes_two_commit_state_machine tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_batch_tasks_require_precommit_commit1_r_commit2_final -v
-python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_legacy_a_blobs_exist_unchanged_in_every_descendant tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_scaffold_has_one_clean_activation_commit tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_scaffold_fixture_matches_validator_bytes -v
+python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_pending_live_scaffold_bytes_and_legacy_rows_are_valid tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_scaffold_fixture_matches_validator_bytes -v
 rg -n "retry_id.*(backfill|reference)|backfill.*retry_id|retry_id.*valid raw" docs/superpowers evals/job-choice-persuasion-dialogue-test
 ```
 
@@ -646,6 +654,17 @@ Expected: tests pass; search matches only explicitly quoted superseded wording i
 git add evals/job-choice-persuasion-dialogue-test/protocol.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md docs/superpowers/specs/2026-07-17-job-choice-persuasion-dialogue-test-design.md docs/superpowers/specs/2026-07-17-job-choice-persuasion-attempt-identity-design.md docs/superpowers/specs/2026-07-17-job-choice-persuasion-resolution-events-design.md docs/superpowers/plans/2026-07-17-job-choice-persuasion-attempt-identity.md docs/superpowers/plans/2026-07-17-job-choice-persuasion-resolution-events.md docs/superpowers/plans/2026-07-17-job-choice-persuasion-dialogue-test.md tests/test_validate_job_choice_dialogue_test.py
 git commit -m "docs: adopt git-anchored dialogue workflow"
 ```
+
+- [ ] **Step 8: Immediately verify the committed activation history**
+
+Only after Step 7 succeeds, run:
+
+```powershell
+python -m unittest tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_live_scaffold_activation_is_unique_after_commit tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_legacy_a_blobs_exist_unchanged_in_every_descendant tests.test_validate_job_choice_dialogue_test.JobChoiceDialogueCampaignValidatorTests.test_protocol_scaffold_fixture_matches_validator_bytes -v
+git status --short --branch
+```
+
+Expected: committed history contains exactly one clean activation; all three tests pass; worktree is clean. If the activation-history test fails, do not add a corrective scaffold commit or begin dialogues. Keep the branch unshared, remove the bad activation commit from the final reachable history using an exact commit-targeted recovery reviewed under the v3 design, then repeat Steps 3–8.
 
 ### Task 10: Full mutation audit and verification checkpoint
 
