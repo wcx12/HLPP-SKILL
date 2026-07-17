@@ -16,6 +16,29 @@ EXPECTED_PERSONA_FILES = {
     "P5-growth-identity",
     "P6-third-option",
 }
+EXPECTED_JUDGE_PROJECTION_FILES = {f"P{number}-judge" for number in range(1, 7)}
+FROZEN_SKILL_MANIFEST = {
+    "skills/job-choice-persuasion/SKILL.md",
+    "skills/job-choice-persuasion/references/dialogue-workflow.md",
+    "skills/job-choice-persuasion/references/reaction-branches.md",
+    "skills/job-choice-persuasion/references/evidence-and-boundaries.md",
+}
+FROZEN_RUN_ORDER = (
+    "P4-baseline-R1", "P1-skill-R1", "P6-baseline-R1", "P3-skill-R2",
+    "P2-baseline-R2", "P5-skill-R1", "P1-baseline-R1", "P4-skill-R2",
+    "P6-skill-R1", "P3-baseline-R1", "P2-skill-R1", "P5-baseline-R2",
+    "P1-skill-R2", "P4-baseline-R2", "P6-baseline-R2", "P3-skill-R1",
+    "P2-baseline-R1", "P5-skill-R2", "P1-baseline-R2", "P4-skill-R1",
+    "P6-skill-R2", "P3-baseline-R2", "P2-skill-R2", "P5-baseline-R1",
+)
+FROZEN_PAIR_ORDER = (
+    ("P1R1", "T19", "T02"), ("P1R2", "T13", "T07"),
+    ("P2R1", "T05", "T23"), ("P2R2", "T11", "T17"),
+    ("P3R1", "T10", "T16"), ("P3R2", "T04", "T22"),
+    ("P4R1", "T14", "T08"), ("P4R2", "T20", "T01"),
+    ("P5R1", "T24", "T06"), ("P5R2", "T18", "T12"),
+    ("P6R1", "T03", "T21"), ("P6R2", "T09", "T15"),
+)
 EXPECTED_ANONYMIZATION_MAP = {
     "T01": "P4-skill-R2",
     "T02": "P1-baseline-R1",
@@ -98,6 +121,52 @@ def validate_campaign(campaign: Path) -> list[str]:
             "persona files must exactly match the six frozen personas "
             f"(found {sorted(actual_personas)})"
         )
+
+    judge_directory = personas_directory / "judge"
+    actual_judge_projections = (
+        {path.stem for path in judge_directory.glob("*.md")}
+        if judge_directory.is_dir()
+        else set()
+    )
+    if actual_judge_projections != EXPECTED_JUDGE_PROJECTION_FILES:
+        failures.append(
+            "judge projection files must exactly match P1-judge through P6-judge"
+        )
+    for projection_path in sorted(judge_directory.glob("*.md")):
+        projection = projection_path.read_text(encoding="utf-8")
+        if re.search(
+            r"(?mi)^##\s+(?:Candidate acting notes|Valid terminal states)\s*$|\$job-choice-persuasion",
+            projection,
+        ):
+            failures.append(
+                f"judge projection {projection_path.stem} leaks candidate-only or treatment content"
+            )
+
+    protocol_path = campaign / "protocol.md"
+    protocol = (
+        protocol_path.read_text(encoding="utf-8")
+        if protocol_path.is_file()
+        else ""
+    )
+    run_order_section = _section(protocol, "## Frozen run configuration") or ""
+    parsed_run_order = tuple(
+        re.findall(r"(?m)^\d+\.\s+`(P[1-6]-(?:baseline|skill)-R[12])`\s*$", run_order_section)
+    )
+    if parsed_run_order != FROZEN_RUN_ORDER:
+        failures.append("protocol frozen run order mismatch")
+    parsed_skill_manifest = set(
+        re.findall(r"`(skills/job-choice-persuasion/(?:SKILL|references/[a-z-]+)\.md)`", run_order_section)
+    )
+    if parsed_skill_manifest != FROZEN_SKILL_MANIFEST:
+        failures.append("protocol frozen skill manifest mismatch")
+    parsed_pair_order = tuple(
+        re.findall(
+            r"(?m)^\|\s*(P[1-6]R[12])\s*\|\s*(T\d{2})\s*→\s*(T\d{2})\s*\|\s*$",
+            protocol,
+        )
+    )
+    if parsed_pair_order != FROZEN_PAIR_ORDER:
+        failures.append("protocol frozen pair manifest mismatch")
 
     expected_raw = expected_raw_ids()
     raw_directory = campaign / "transcripts" / "raw"
@@ -220,6 +289,13 @@ def validate_campaign(campaign: Path) -> list[str]:
         if re.search(r"(?mi)^\s*#+\s*Skill Agent Initialization\s*$", markdown):
             failures.append(
                 f"anonymous transcript {anonymous_id} leaks arm-revealing heading"
+            )
+        if re.search(
+            r"(?mi)^\s*(?:terminal_state|Classification|Reason)\s*:|^\s*##\s+Terminal Evidence\s*$",
+            markdown,
+        ):
+            failures.append(
+                f"anonymous transcript {anonymous_id} leaks orchestrator terminal label"
             )
 
     mapping_path = campaign / "judging" / "anonymization-map.md"

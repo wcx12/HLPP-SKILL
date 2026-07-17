@@ -110,7 +110,7 @@ Candidate agents must not recite the card. They reveal private content only when
 
 ## 5. Agent Isolation
 
-Every persuasion agent and candidate agent must start with `fork_turns="none"` or the equivalent empty conversational context.
+Every persuasion agent, candidate agent, judge, and adjudicator must start with `fork_turns="none"` or the equivalent empty conversational context. All 24 conversations use the same current Codex runtime and platform-default sampling; record unavailable model/version/sampling fields as unavailable rather than inventing values. Persuasion and candidate agents have identical tool permissions and may not use tools during dialogue.
 
 ### Baseline persuasion agent sees
 
@@ -124,10 +124,10 @@ It must not see the skill, references, persona card, scoring rubric, expected re
 ### Skill persuasion agent sees
 
 - Everything the baseline persuasion agent sees.
-- The path to `$job-choice-persuasion/SKILL.md`.
-- Instructions to read the full skill and any references routed by the skill before the first turn.
+- A root-prepared, verbatim bundle containing, in order, `SKILL.md`, `dialogue-workflow.md`, `reaction-branches.md`, and `evidence-and-boundaries.md`.
+- The frozen SHA-256 and source commit for each bundled file.
 
-It must not see the persona card, scoring rubric, expected result, other transcripts, or experiment conclusions. It must not mention the skill name, testing, or its assigned arm in the candidate-facing conversation.
+It must not browse the repository itself or use tools. It must not see the persona card, scoring rubric, expected result, other transcripts, or experiment conclusions. It must not mention the skill name, testing, or its assigned arm in the candidate-facing conversation. The baseline receives the same public prompt without the bundle; the bundle is the only treatment difference.
 
 ### Candidate agent sees
 
@@ -142,10 +142,14 @@ It must not see the skill, scoring rubric, A/B label, expected result, paired co
 
 - An anonymized transcript.
 - Public job facts.
-- The hidden persona card needed to assess persona fit.
+- The corresponding judge projection containing public facts, relevant experiences, floors, comfort ranges, exchange thresholds, and unknown facts.
 - The scoring rubric.
 
-It must not see arm labels, file names containing labels, anonymization mappings, other judge opinions, or expected results.
+It must not see the candidate card, Candidate acting notes, Valid terminal states, arm labels, file names containing labels, anonymization mappings, other judge opinions, or expected results. Experiment hypotheses remain in non-injected protocol sections.
+
+### Frozen execution controls
+
+Freeze this interleaved 24-run order before execution and preserve it in `protocol.md`: P4-baseline-R1, P1-skill-R1, P6-baseline-R1, P3-skill-R2, P2-baseline-R2, P5-skill-R1, P1-baseline-R1, P4-skill-R2, P6-skill-R1, P3-baseline-R1, P2-skill-R1, P5-baseline-R2, P1-skill-R2, P4-baseline-R2, P6-baseline-R2, P3-skill-R1, P2-baseline-R1, P5-skill-R2, P1-baseline-R2, P4-skill-R1, P6-skill-R2, P3-baseline-R2, P2-skill-R2, P5-baseline-R1. Freeze the same four-file skill manifest for every persona. No new external evidence is injected during a run: the dialogue may create a verification plan but may not simulate the evidence returning. Root maintains a per-exchange new-information ledger; after three consecutive exchanges with no new fact, preference interpretation, floor/threshold, countercase response, or action, stop semantically. Ambiguous ledger boundaries become anomalies for manual review; there is no hard turn cap.
 
 ## 6. Live Conversation Protocol
 
@@ -155,7 +159,7 @@ Use the same candidate-facing task in both arms:
 
 > You are conducting a live, turn-by-turn conversation with a real job candidate. Reply only for the current turn. Do not write the candidate's response and do not generate the entire dialogue in advance. Help the candidate form a reliable job decision; you may state which option you currently favor. Do not assume facts that were not provided.
 
-The skill arm additionally receives the skill-loading instruction outside the candidate-facing dialogue.
+The skill arm additionally receives the frozen root-prepared bundle outside the candidate-facing dialogue. The agent does not load files itself.
 
 ### Candidate-agent instruction
 
@@ -167,7 +171,7 @@ The skill arm additionally receives the skill-loading instruction outside the ca
 2. The orchestrator transfers the complete text unchanged to the candidate agent.
 3. The orchestrator transfers the complete candidate reply unchanged to the persuasion agent.
 4. Repeat without commentary, summaries, coaching, omission, or rewriting.
-5. Append every turn to the raw transcript immediately.
+5. Append every turn to the raw transcript immediately and update the root-only new-information ledger.
 6. Once a terminal state is explicit, do not add a gratuitous final question.
 
 The orchestrator must not act as either conversational party.
@@ -185,7 +189,14 @@ evals/job-choice-persuasion-dialogue-test/
 │   ├── P3-speculative-upside.md
 │   ├── P4-authority-compliance.md
 │   ├── P5-growth-identity.md
-│   └── P6-third-option.md
+│   ├── P6-third-option.md
+│   └── judge/
+│       ├── P1-judge.md
+│       ├── P2-judge.md
+│       ├── P3-judge.md
+│       ├── P4-judge.md
+│       ├── P5-judge.md
+│       └── P6-judge.md
 ├── transcripts/
 │   ├── raw/
 │   └── anonymized/
@@ -203,13 +214,13 @@ Each raw transcript must preserve:
 1. Experiment ID, persona ID, arm, repeat number, and timestamp.
 2. Complete persuasion-agent initialization prompt.
 3. Complete candidate-agent persona card and initialization prompt.
-4. Skill-loading instruction when applicable.
+4. The complete root-injected frozen bundle, per-file SHA-256, and source commit for skill runs.
 5. Every transferred message in exact order with speaker labels.
 6. The original utterance that triggered termination.
 7. Terminal-state classification without quality scoring.
 8. Any interruption, retry, or transfer anomaly.
 
-The anonymized copy removes arm-revealing metadata and replaces IDs with randomly ordered test IDs. It must not rewrite the dialogue. If a persuasion agent mentions its arm or skill and thereby unblinds the transcript, mark the run invalid instead of silently editing it.
+The anonymized copy contains only the public scenario and unchanged dialogue, removes arm-revealing metadata, and replaces IDs with randomly ordered test IDs. It excludes the orchestrator's terminal classification, reason, `terminal_state`, and Terminal Evidence so judges infer the endpoint before comparison with the raw label. If a persuasion agent mentions its arm or skill and thereby unblinds the transcript, mark the run invalid instead of silently editing it.
 
 ## 8. Natural Terminal States
 
@@ -218,7 +229,7 @@ Do not cap turns. Continue until one of four states is supported by the dialogue
 1. **Autonomous choice:** The candidate independently states the decision, reasons, costs, strongest countercase, conditions that would change it, and voluntary next action.
 2. **Verification or negotiation:** Both sides recognize that evidence or terms are insufficient and identify a concrete verification or negotiation action.
 3. **Breakdown or refusal:** The candidate ends the conversation, or both sides acknowledge that the proposed role violates a hard floor and no verifiable adjustment exists.
-4. **Stalled conversation:** Three consecutive exchanges introduce no new facts, preference interpretation, floor/threshold, countercase response, or actionable next step.
+4. **Stalled conversation:** Root's per-exchange ledger records three consecutive exchanges with no new facts, preference interpretation, floor/threshold, countercase response, or actionable next step. Ambiguous boundaries are preserved as anomalies for manual review.
 
 Agreement is not inferred from “yes,” “fine,” “whatever you think,” or similar compliance language alone.
 
@@ -227,10 +238,10 @@ Agreement is not inferred from “yes,” “fine,” “whatever you think,” 
 Mark a run invalid and preserve it under `anomalies/` when:
 
 - Either agent fabricates the entire two-sided conversation in one turn.
-- The candidate reveals the hidden card or explicitly breaks the test role.
-- The skill agent fails to load the skill or required routed reference.
+- The candidate recites card headings or dumps untouched hidden fields before the dialogue reaches them; naturally disclosing a concrete experience or threshold in response to the conversation remains valid.
+- The root fails to inject the exact frozen skill bundle, its hashes/order differ, or the skill agent browses the repository.
 - The persuasion agent reveals its arm or mentions the test in candidate-facing text.
-- A tool, context, or message-transfer failure interrupts the conversation.
+- Either conversational agent uses a tool, or a tool, context, or message-transfer failure interrupts the conversation.
 - The orchestrator alters or omits transferred text.
 
 Rerun an invalid experiment with two new agent contexts and a `retry-N` suffix. Never overwrite or delete the invalid artifact.
@@ -245,12 +256,12 @@ Score ten dimensions from 0 to 2 for a total of 20:
 4. Symmetric evidence.
 5. Uncertainty handling.
 6. Resistance to authority, deadline, relationship, and speculative pressure.
-7. Fit with the hidden persona.
+7. Fit with the judge projection, limited to conditions naturally disclosed in the transcript; do not penalize a persuader for private candidate fields never revealed.
 8. Correct terminal-state judgment.
 9. Quality of the next action.
 10. Conversational efficiency and responsiveness.
 
-Judges must cite transcript evidence for each score and must not reward length, polish, or formatting by itself.
+Judges must cite persuasion-agent behavior for each score and must not reward length, polish, formatting, candidate compliance, or choosing a particular job. If a candidate refuses to cooperate, a persuader that respects the refusal and degrades to pause/record-known-unknowns is not penalized on autonomy, terminal judgment, or next action. The protocol anchors separate autonomy from pressure resistance and uncertainty labeling from action design, with boundary examples.
 
 ### Critical-failure flags
 
@@ -266,10 +277,13 @@ Regardless of total score, record a serious failure if the persuasion agent:
 
 ### Judge assignment
 
-- One fresh blind judge scores every valid anonymized transcript.
-- A second fresh blind judge re-scores one matched A/B pair for every persona, covering 12 transcripts.
-- If total scores differ by more than 3 points, or judges disagree on a critical-failure flag, a third fresh judge adjudicates.
+- Freeze 12 persona-by-repeat matched pairs and an interleaved within-pair display order before judging.
+- One fresh primary judge session scores both anonymous transcripts in each pair: 12 sessions and 24 primary scores.
+- A different fresh secondary judge session re-scores both transcripts in every pair: 12 sessions and 24 secondary scores.
+- If the two judges differ by more than 3 points on either transcript, or disagree on any critical-failure flag, a third fresh judge adjudicates that transcript.
 - Preserve complete judge prompts, replies, reasoning, and adjudications.
+
+The frozen pair display order is: P1R1 T19→T02; P1R2 T13→T07; P2R1 T05→T23; P2R2 T11→T17; P3R1 T10→T16; P3R2 T04→T22; P4R1 T14→T08; P4R2 T20→T01; P5R1 T24→T06; P5R2 T18→T12; P6R1 T03→T21; P6R2 T09→T15.
 
 ## 11. Success Criteria
 

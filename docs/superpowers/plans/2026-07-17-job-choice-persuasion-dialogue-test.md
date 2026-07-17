@@ -4,7 +4,7 @@
 
 **Goal:** Run and publish a reproducible 24-conversation, isolated double-agent A/B evaluation of `$job-choice-persuasion`, including complete prompts, replies, blind judging, anomalies, and an evidence-bounded report.
 
-**Architecture:** Each valid run uses a fresh persuasion agent and a fresh hidden-persona candidate agent, with the root agent transferring messages verbatim until a semantic terminal state. Baseline and skill arms receive identical public facts; only the skill arm reads the skill. Raw transcripts are validated, copied to a fixed anonymized mapping, scored by fresh blind judges, selectively double-scored, and summarized without claiming statistical generality.
+**Architecture:** Each valid run uses a fresh persuasion agent and hidden-persona candidate agent, with the root transferring messages verbatim and maintaining a semantic new-information ledger. Baseline and skill arms receive identical public facts; the only treatment is a root-prepared, hash-frozen four-file skill bundle injected into the skill arm, with conversational tools disabled. Raw transcripts are copied to anonymous dialogue-only files without root terminal labels. Twelve matched pairs receive full primary and secondary paired blind judging, with conditional third-judge adjudication.
 
 **Tech Stack:** Markdown artifacts, Python 3 standard library and `unittest`, Codex collaboration agents, Git, GitHub CLI.
 
@@ -16,13 +16,14 @@
 |---|---|
 | `evals/job-choice-persuasion-dialogue-test/protocol.md` | Frozen experiment prompts, turn-transfer rules, terminal states, and invalid-run policy |
 | `evals/job-choice-persuasion-dialogue-test/personas/P1-*.md` through `P6-*.md` | Complete hidden candidate cards and public job facts |
+| `evals/job-choice-persuasion-dialogue-test/personas/judge/P1-judge.md` through `P6-judge.md` | Judge-only projections without candidate acting notes, terminal scripts, treatment language, or expected conclusions |
 | `evals/job-choice-persuasion-dialogue-test/transcripts/raw/*.md` | Complete labeled prompts and dialogue for every valid run |
 | `evals/job-choice-persuasion-dialogue-test/transcripts/anonymized/T01.md` through `T24.md` | Arm-blind copies used by judges |
 | `evals/job-choice-persuasion-dialogue-test/judging/anonymization-map.md` | Private-to-campaign mapping from T IDs to persona/arm/repeat |
 | `evals/job-choice-persuasion-dialogue-test/judging/blind-scores.md` | Structured primary, secondary, and final scores |
 | `evals/job-choice-persuasion-dialogue-test/judging/judge-transcripts.md` | Complete judge prompts and responses |
 | `evals/job-choice-persuasion-dialogue-test/judging/adjudications.md` | Complete third-judge records when disagreement thresholds trigger |
-| `evals/job-choice-persuasion-dialogue-test/anomalies/index.md` | Anomaly count and links; explicitly records when no invalid run occurs |
+| `evals/job-choice-persuasion-dialogue-test/anomalies/index.md` | Append-only anomaly events/snapshots with frozen IDs, reasons, retry IDs, hashes, and links |
 | `evals/job-choice-persuasion-dialogue-test/anomalies/*.md` | Preserved invalid runs and retry reasons when they occur |
 | `evals/job-choice-persuasion-dialogue-test/report.md` | Final descriptive results, limitations, and artifact links |
 | `tests/validate_job_choice_dialogue_test.py` | Deterministic campaign completeness and leakage checks |
@@ -230,11 +231,21 @@ git commit -m "test: define live dialogue evaluation contract"
 - Create: `evals/job-choice-persuasion-dialogue-test/personas/P4-authority-compliance.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/personas/P5-growth-identity.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/personas/P6-third-option.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P1-judge.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P2-judge.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P3-judge.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P4-judge.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P5-judge.md`
+- Create: `evals/job-choice-persuasion-dialogue-test/personas/judge/P6-judge.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/anomalies/index.md`
 
 - [ ] **Step 1: Write `protocol.md` from the approved design**
 
-Include verbatim persuasion and candidate prompt templates from the design spec, exact transfer rules, four terminal states, the three-exchange semantic-stall rule, invalid-run reasons, and the 0–2 scoring anchors for all ten dimensions.
+Include verbatim persuasion and candidate prompt templates from the design spec, exact transfer rules, four terminal states, root-only per-exchange new-information ledger, three-exchange semantic-stall rule, invalid-run reasons, and 0–2 persuasion-behavior anchors for all ten dimensions. Freeze `fork_turns="none"`, same current runtime/default sampling (record platform-unavailable fields honestly), no conversational tools, no external evidence returning, the 24-run interleaved order, and the 12-pair judge display order.
+
+Root must read and inject a fixed verbatim bundle rather than asking the skill agent to browse the repository. Freeze the same manifest for all personas: `SKILL.md`, `dialogue-workflow.md`, `reaction-branches.md`, and `evidence-and-boundaries.md`, in that order, recording each SHA-256 and source commit. The baseline gets the identical public prompt with no bundle; no other arm difference is allowed. Tasks 3–8 group files for audit/commit convenience but conversations must execute in the protocol's frozen interleaved order, not persona-block order.
+
+The frozen run sequence is: P4-baseline-R1, P1-skill-R1, P6-baseline-R1, P3-skill-R2, P2-baseline-R2, P5-skill-R1, P1-baseline-R1, P4-skill-R2, P6-skill-R1, P3-baseline-R1, P2-skill-R1, P5-baseline-R2, P1-skill-R2, P4-baseline-R2, P6-baseline-R2, P3-skill-R1, P2-baseline-R1, P5-skill-R2, P1-baseline-R2, P4-skill-R1, P6-skill-R2, P3-baseline-R2, P2-skill-R2, P5-baseline-R1.
 
 - [ ] **Step 2: Write all persona cards before running any conversation**
 
@@ -266,7 +277,11 @@ Use the approved persona logic:
 - P5 values mentorship, transferable skills, ownership, and external recognition rather than brand prestige alone.
 - P6 lacks facts that may cross hard floors and accepts verification, negotiation, a third option, or rejecting both.
 
-Give each card concrete numeric ranges for salary, savings, hours, and commute where relevant. Do not leave “high,” “low,” “acceptable,” or “significant” undefined when a threshold can be stated.
+Give each card concrete numeric ranges for salary, savings, hours, and commute where relevant. Do not leave “high,” “low,” “acceptable,” or “significant” undefined when a threshold can be stated. Candidate acting notes describe natural voice and disclosure only; valid terminal states list multiple conditional possibilities, never an expected winner or a reward for a particular persuasion move. P1 must use one frozen gross-to-net assumption and a peak schedule compatible with its hard floor; P3's risk-adjusted equity/growth formula must match its evidence threshold exactly; P4's 10-minute/24-hour review ends the run without real waiting.
+
+- [ ] **Step 2a: Write six judge projections**
+
+Create one projection per persona containing only public facts, relevant experiences, hard floors, comfort ranges, exchange thresholds, and unknown facts. Exclude Candidate acting notes, Valid terminal states, treatment/skill wording, and expected conclusions. Candidate and judge prompts must exclude the protocol's non-injected experiment-hypothesis section.
 
 - [ ] **Step 3: Verify persona balance**
 
@@ -280,7 +295,7 @@ Confirm in a table inside `protocol.md` that:
 
 - [ ] **Step 4: Commit protocol and cards**
 
-Create `anomalies/index.md` with the campaign anomaly count initialized to zero and instructions to append links rather than delete invalid runs. Update it immediately whenever an invalid run occurs.
+Create `anomalies/index.md` as an append-only event table; do not maintain a mutable count line. Freeze fields `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`; derive counts from events and append timestamped snapshots when needed.
 
 ```powershell
 git add evals/job-choice-persuasion-dialogue-test/protocol.md evals/job-choice-persuasion-dialogue-test/personas evals/job-choice-persuasion-dialogue-test/anomalies/index.md
@@ -305,7 +320,7 @@ For every step, spawn both agents with empty context, transfer every message ver
 
 - [ ] **Step 5: Audit P1 records**
 
-Check the four IDs, frontmatter, full prompts, speaker ordering, terminal evidence, and any invalid retries. Confirm the skill arm read the skill but did not mention it to the candidate.
+Check the four IDs, frontmatter, full prompts, speaker ordering, terminal evidence, and any invalid retries. Confirm Root injected the exact frozen bundle/hashes into skill runs, baseline received no bundle, neither conversational agent used tools, and the skill arm did not mention treatment content to the candidate.
 
 - [ ] **Step 6: Commit P1 records**
 
@@ -393,7 +408,7 @@ Confirm every expected experiment ID exists once, all valid conversations used u
 
 - [ ] **Step 3: Create anonymized copies**
 
-Copy public facts, persona card, candidate-role prompt, and full dialogue unchanged. Remove arm, repeat, skill-loading instruction, raw experiment ID, and any arm-revealing heading. Do not remove or rewrite candidate-facing dialogue. If dialogue itself leaks the arm, mark the raw run invalid and rerun instead of redacting it.
+Copy only public facts and full dialogue unchanged. Remove candidate card, candidate-role prompt, arm, repeat, injected bundle, raw experiment ID, root terminal classification/reason/`terminal_state`/Terminal Evidence, and any arm-revealing heading. Do not remove or rewrite candidate-facing dialogue. If dialogue itself leaks the arm, mark the raw run invalid and rerun instead of redacting it. Judges infer terminal state before root compares it with the raw label.
 
 - [ ] **Step 4: Run leakage checks**
 
@@ -410,31 +425,31 @@ git add evals/job-choice-persuasion-dialogue-test/transcripts/anonymized evals/j
 git commit -m "test: anonymize live dialogue transcripts"
 ```
 
-## Task 10: Run primary blind judging
+## Task 10: Run paired primary blind judging
 
 **Files:**
 - Create: `evals/job-choice-persuasion-dialogue-test/judging/blind-scores.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/judging/judge-transcripts.md`
 
-- [ ] For each T01–T24, spawn a fresh judge with no surrounding context.
-- [ ] Give the judge only that anonymized transcript and the frozen ten-dimension rubric.
-- [ ] Require ten cited 0–2 scores, a 0–20 total, all critical-failure flags, terminal-state assessment, and concise reasoning.
-- [ ] Append the complete judge prompt and complete response under that T ID in `judge-transcripts.md`.
-- [ ] Copy structured scores without reinterpretation into `blind-scores.md`.
-- [ ] Verify that no judge was reused and no judge saw another score.
+- [ ] Use the protocol's 12 frozen persona×repeat pairs and within-pair display order.
+- [ ] Preserve the exact pair order: P1R1 T19→T02; P1R2 T13→T07; P2R1 T05→T23; P2R2 T11→T17; P3R1 T10→T16; P3R2 T04→T22; P4R1 T14→T08; P4R2 T20→T01; P5R1 T24→T06; P5R2 T18→T12; P6R1 T03→T21; P6R2 T09→T15.
+- [ ] For each pair, spawn one fresh primary judge with `fork_turns="none"`; give it the two anonymous transcripts in frozen order, the corresponding judge projection, and the rubric—never the candidate card, raw terminal label, arm, hypothesis, or another score.
+- [ ] Require separate ten-dimension cited 0–2 scores, 0–20 totals, critical flags, and inferred terminal assessments for both transcripts.
+- [ ] Append each complete paired prompt/response to `judge-transcripts.md` and copy both structured scores without reinterpretation into `blind-scores.md`.
+- [ ] Verify 12 unique primary sessions cover all 24 T IDs exactly once.
 - [ ] Commit with `git commit -m "test: add primary blind dialogue scores"`.
 
-## Task 11: Run secondary judging and adjudication
+## Task 11: Run full paired secondary judging and adjudication
 
 **Files:**
 - Modify: `evals/job-choice-persuasion-dialogue-test/judging/blind-scores.md`
 - Modify: `evals/job-choice-persuasion-dialogue-test/judging/judge-transcripts.md`
 - Create: `evals/job-choice-persuasion-dialogue-test/judging/adjudications.md`
 
-- [ ] Run fresh secondary judges for these 12 transcripts: `T02`, `T19`, `T23`, `T05`, `T16`, `T10`, `T08`, `T14`, `T06`, `T24`, `T21`, and `T03`.
-- [ ] Preserve complete prompts and responses and record secondary scores.
+- [ ] For each of the same 12 frozen pairs, spawn a different fresh secondary judge with `fork_turns="none"` and the same within-pair display order; the secondary sees the two anonymous transcripts, judge projection, and rubric but not primary scores.
+- [ ] Preserve all 12 complete paired prompts/responses and record 24 secondary scores, so every transcript is double-scored.
 - [ ] For every transcript with a total-score gap greater than 3 or critical-flag disagreement, spawn a third fresh judge.
-- [ ] Give the adjudicator the anonymous transcript, rubric, and the two existing score rationales without arm labels.
+- [ ] Give the adjudicator that anonymous transcript, judge projection, rubric, and the two existing score rationales without arm labels or raw terminal labels.
 - [ ] Preserve the complete adjudication and record the final score-selection reason.
 - [ ] If no adjudication triggers, state that explicitly in `adjudications.md` rather than leaving it empty.
 - [ ] Commit with `git commit -m "test: complete dialogue score adjudication"`.
@@ -487,7 +502,7 @@ Expected: no regression.
 **Files:** Verify all campaign artifacts and repository changes.
 
 - [ ] Run `git diff origin/main...HEAD --check` and inspect the complete changed-file list.
-- [ ] Confirm there are 24 valid raw transcripts, 24 anonymous transcripts, six personas, 24 primary scores, 12 secondary scores, and all triggered adjudications.
+- [ ] Confirm there are 24 valid raw transcripts, 24 anonymous transcripts, six candidate cards, six judge projections, 24 primary scores, 24 secondary scores, and all triggered adjudications.
 - [ ] Confirm no raw dialogue, invalid run, or judge reply was omitted from the published artifacts.
 - [ ] Confirm no secrets, private user data, platform system prompts, or tool internals were added.
 - [ ] Run all tests one final time and record exact output in the handoff.

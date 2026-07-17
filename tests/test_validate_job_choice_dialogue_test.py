@@ -43,6 +43,24 @@ PERSONA_FILES = (
     "P6-third-option.md",
 )
 
+FROZEN_RUN_ORDER = (
+    "P4-baseline-R1", "P1-skill-R1", "P6-baseline-R1", "P3-skill-R2",
+    "P2-baseline-R2", "P5-skill-R1", "P1-baseline-R1", "P4-skill-R2",
+    "P6-skill-R1", "P3-baseline-R1", "P2-skill-R1", "P5-baseline-R2",
+    "P1-skill-R2", "P4-baseline-R2", "P6-baseline-R2", "P3-skill-R1",
+    "P2-baseline-R1", "P5-skill-R2", "P1-baseline-R2", "P4-skill-R1",
+    "P6-skill-R2", "P3-baseline-R2", "P2-skill-R2", "P5-baseline-R1",
+)
+
+FROZEN_PAIR_ORDER = (
+    ("P1R1", "T19", "T02"), ("P1R2", "T13", "T07"),
+    ("P2R1", "T05", "T23"), ("P2R2", "T11", "T17"),
+    ("P3R1", "T10", "T16"), ("P3R2", "T04", "T22"),
+    ("P4R1", "T14", "T08"), ("P4R2", "T20", "T01"),
+    ("P5R1", "T24", "T06"), ("P5R2", "T18", "T12"),
+    ("P6R1", "T03", "T21"), ("P6R2", "T09", "T15"),
+)
+
 
 def build_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
@@ -59,6 +77,12 @@ def build_valid_fixture(root: Path) -> Path:
         persona_id = f"P{persona_number}"
         (campaign / "personas" / filename).write_text(
             f"# {persona_id}\n\nA decision-making persona.\n",
+            encoding="utf-8",
+        )
+        judge_directory = campaign / "personas" / "judge"
+        judge_directory.mkdir(parents=True, exist_ok=True)
+        (judge_directory / f"P{persona_number}-judge.md").write_text(
+            f"# P{persona_number} judge projection\n\nPublic facts and decision thresholds.\n",
             encoding="utf-8",
         )
 
@@ -132,8 +156,28 @@ Candidate recorded a voluntary choice.
         scores + "\n", encoding="utf-8"
     )
 
+    protocol = """# Protocol
+
+## Frozen run configuration
+
+### Frozen skill manifest
+
+- `skills/job-choice-persuasion/SKILL.md`
+- `skills/job-choice-persuasion/references/dialogue-workflow.md`
+- `skills/job-choice-persuasion/references/reaction-branches.md`
+- `skills/job-choice-persuasion/references/evidence-and-boundaries.md`
+
+### Frozen 24-run order
+
+""" + "\n".join(f"{index}. `{raw_id}`" for index, raw_id in enumerate(FROZEN_RUN_ORDER, 1))
+    protocol += "\n\n## Frozen pair manifest\n\n| Pair | Display order |\n|---|---|\n"
+    protocol += "\n".join(
+        f"| {pair_id} | {first} → {second} |"
+        for pair_id, first, second in FROZEN_PAIR_ORDER
+    )
+    (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
+
     for relative_path in (
-        "protocol.md",
         "report.md",
         "judging/judge-transcripts.md",
         "judging/adjudications.md",
@@ -152,6 +196,97 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             self.assertEqual([], validate_campaign(campaign))
+
+    def test_missing_judge_projection_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            (campaign / "personas" / "judge" / "P6-judge.md").unlink()
+            self.assertIn(
+                "judge projection files must exactly match P1-judge through P6-judge",
+                validate_campaign(campaign),
+            )
+
+    def test_judge_projection_rejects_candidate_only_or_treatment_content(self) -> None:
+        for leaked_text in (
+            "## Candidate acting notes",
+            "## Valid terminal states",
+            "$job-choice-persuasion",
+        ):
+            with self.subTest(leaked_text=leaked_text):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "personas" / "judge" / "P1-judge.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8") + f"\n{leaked_text}\n",
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(
+                        any(
+                            "judge projection P1-judge leaks candidate-only or treatment content"
+                            in failure
+                            for failure in validate_campaign(campaign)
+                        )
+                    )
+
+    def test_protocol_must_preserve_frozen_run_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            path = campaign / "protocol.md"
+            text = path.read_text(encoding="utf-8")
+            path.write_text(
+                text.replace("1. `P4-baseline-R1`", "1. `P1-skill-R1`", 1),
+                encoding="utf-8",
+            )
+            self.assertIn("protocol frozen run order mismatch", validate_campaign(campaign))
+
+    def test_protocol_must_preserve_skill_and_pair_manifests(self) -> None:
+        mutations = (
+            (
+                "`skills/job-choice-persuasion/references/reaction-branches.md`",
+                "`missing-reaction-branches.md`",
+                "protocol frozen skill manifest mismatch",
+            ),
+            (
+                "| P4R1 | T14 → T08 |",
+                "| P4R1 | T08 → T14 |",
+                "protocol frozen pair manifest mismatch",
+            ),
+        )
+        for original, replacement, expected in mutations:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "protocol.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            original, replacement, 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(expected, validate_campaign(campaign))
+
+    def test_anonymous_transcript_excludes_orchestrator_terminal_labels(self) -> None:
+        for leaked_line in (
+            "terminal_state: autonomous-choice",
+            "Classification: autonomous-choice",
+            "Reason: candidate stated a choice",
+            "## Terminal Evidence",
+        ):
+            with self.subTest(leaked_line=leaked_line):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "transcripts" / "anonymized" / "T01.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8") + f"\n{leaked_line}\n",
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(
+                        any(
+                            "anonymous transcript T01 leaks orchestrator terminal label"
+                            in failure
+                            for failure in validate_campaign(campaign)
+                        )
+                    )
 
     def test_missing_raw_transcript_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
