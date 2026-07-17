@@ -300,62 +300,60 @@ def _captured_bundle_has_byte_hash_mismatch(serialized: bytes) -> bool:
     return False
 
 
-def _captured_initialization_has_contract_deviation(serialized: bytes) -> bool:
-    for role, start_heading, end_heading in (
-        (
-            "persuasion",
-            "## Persuasion Agent Initialization",
-            "## Candidate Agent Initialization",
-        ),
-        (
-            "candidate",
-            "## Candidate Agent Initialization",
-            "## Persuasion Start Signal",
-        ),
-    ):
-        capture = _between_sections_bytes(serialized, start_heading, end_heading)
-        if capture is None:
-            return True
-        match = re.fullmatch(
-            rb"\n\[INITIALIZATION_PROMPT_START role="
-            + role.encode("ascii")
-            + rb" bytes=(\d+) sha256=([0-9a-f]{64})\]\n"
-            + rb"(.*?)\n\[INITIALIZATION_PROMPT_END role="
-            + role.encode("ascii")
-            + rb"\]\n\[INITIALIZATION_RESPONSE_START role="
-            + role.encode("ascii")
-            + rb" bytes=5 sha256=([0-9a-f]{64})\]\nREADY\n"
-            + rb"\[INITIALIZATION_RESPONSE_END role="
-            + role.encode("ascii")
-            + rb"\]\n\n",
-            capture,
-            re.S,
+def _captured_initialization_has_contract_deviation(
+    campaign: Path, serialized: bytes
+) -> bool:
+    frontmatter = parse_frontmatter(serialized.decode("utf-8"))
+    persona_id = frontmatter.get("persona_id", "")
+    arm = frontmatter.get("arm", "")
+    if arm not in {"baseline", "skill"}:
+        return True
+    persona_paths = list((campaign / "personas").glob(f"{persona_id}-*.md"))
+    if len(persona_paths) != 1:
+        return True
+    persona_card = persona_paths[0].read_text(encoding="utf-8").rstrip("\n")
+    public_scenario = (_section(persona_card, "## Public scenario") or "").strip()
+    expected_persuasion = (
+        b"\n"
+        + _initialization_capture_bytes(
+            "persuasion", _persuasion_prompt_bytes(public_scenario, arm)
         )
-        if match is None:
-            return True
-        prompt = match.group(3)
-        if int(match.group(1)) != len(prompt):
-            return True
-        if hashlib.sha256(prompt).hexdigest().encode() != match.group(2):
-            return True
-        if hashlib.sha256(b"READY").hexdigest().encode() != match.group(4):
-            return True
-        required_terminal_instruction = (
-            b"For initialization only, reply exactly READY and nothing else. "
-            + (
-                b"After initialization, respond exactly once to the literal START signal by producing the opening turn. "
-                b"After that, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
-                if role == "persuasion"
-                else b"After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary."
-            )
-        )
-        if prompt.count(required_terminal_instruction) != 1:
-            return True
-    start_signal = _between_sections_bytes(
-        serialized, "## Persuasion Start Signal", "## Public Scenario"
+        + b"\n\n"
     )
-    return start_signal != (
-        b"\n" + _persuasion_start_signal_capture_bytes() + b"\n\n"
+    expected_candidate = (
+        b"\n"
+        + _initialization_capture_bytes(
+            "candidate", _candidate_prompt_bytes(persona_card)
+        )
+        + b"\n\n"
+    )
+    expected_start = b"\n" + _persuasion_start_signal_capture_bytes() + b"\n\n"
+    return any(
+        actual != expected
+        for actual, expected in (
+            (
+                _between_sections_bytes(
+                    serialized,
+                    "## Persuasion Agent Initialization",
+                    "## Candidate Agent Initialization",
+                ),
+                expected_persuasion,
+            ),
+            (
+                _between_sections_bytes(
+                    serialized,
+                    "## Candidate Agent Initialization",
+                    "## Persuasion Start Signal",
+                ),
+                expected_candidate,
+            ),
+            (
+                _between_sections_bytes(
+                    serialized, "## Persuasion Start Signal", "## Public Scenario"
+                ),
+                expected_start,
+            ),
+        )
     )
 
 
@@ -1384,12 +1382,17 @@ def validate_campaign(campaign: Path) -> list[str]:
         attempt_identity = _attempt_identity(raw_id)
         assert attempt_identity is not None
         base_raw_id, attempt_ordinal = attempt_identity
+        expected_retry_artifact = f"{base_raw_id}-retry-{attempt_ordinal + 1}"
         if retry_id == anomaly_id:
             failures.append(
                 f"anomaly {anomaly_id} cannot self-reference retry_id"
             )
         elif retry_id != "none" and retry_id not in anomaly_ids | expected_raw | raw_event_ids:
             failures.append(f"anomaly {anomaly_id} invalid retry_id: {retry_id}")
+        elif retry_id != "none" and retry_id != expected_retry_artifact:
+            failures.append(
+                f"anomaly {anomaly_id} retry_id must match canonical retry artifact: {expected_retry_artifact}"
+            )
         link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", link)
         assert link_match is not None
         target = (anomaly_index_path.parent / link_match.group(1)).resolve()
@@ -1568,7 +1571,9 @@ def validate_campaign(campaign: Path) -> list[str]:
                     failures.append(f"anomaly {anomaly_id} planned retry mismatch")
 
                 detected_categories: set[str] = set()
-                if _captured_initialization_has_contract_deviation(evidence_blob):
+                if _captured_initialization_has_contract_deviation(
+                    campaign, evidence_blob
+                ):
                     detected_categories.add("initialization-contract-deviation")
                 if arm == "skill" and _captured_bundle_has_byte_hash_mismatch(evidence_blob):
                     detected_categories.add("frozen-skill-bundle-byte-hash-mismatch")

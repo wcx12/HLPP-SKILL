@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from functools import lru_cache
 from pathlib import Path
+from typing import Callable
 
 from tests.validate_job_choice_dialogue_test import CAMPAIGN, validate_campaign
 
@@ -150,6 +151,50 @@ def persuasion_start_signal_capture() -> str:
         f"sha256={hashlib.sha256(signal).hexdigest()}]\n"
         "START\n"
         "[PERSUASION_START_SIGNAL_END]"
+    )
+
+
+def rewrite_initialization_prompt(
+    serialized: str, role: str, transform: Callable[[str], str]
+) -> str:
+    pattern = re.compile(
+        rf"(?ms)^\[INITIALIZATION_PROMPT_START role={role} bytes=\d+ sha256=[0-9a-f]{{64}}\]\n"
+        rf"(.*?)^\[INITIALIZATION_PROMPT_END role={role}\]$"
+    )
+    match = pattern.search(serialized)
+    assert match is not None
+    prompt = transform(match.group(1).removesuffix("\n"))
+    prompt_bytes = prompt.encode("utf-8")
+    replacement = (
+        f"[INITIALIZATION_PROMPT_START role={role} bytes={len(prompt_bytes)} "
+        f"sha256={hashlib.sha256(prompt_bytes).hexdigest()}]\n"
+        f"{prompt}\n[INITIALIZATION_PROMPT_END role={role}]"
+    )
+    return serialized[: match.start()] + replacement + serialized[match.end() :]
+
+
+def repoint_anomaly_to_recommitted_evidence(campaign: Path, event_path: Path) -> None:
+    repository = campaign.parent
+    relative_evidence_path = "evidence/P1-skill-R1.md"
+    subprocess.run(["git", "add", "--", relative_evidence_path], cwd=repository, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "mutated historical evidence"], cwd=repository, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+    oid = subprocess.check_output(["git", "rev-parse", f"{commit}:{relative_evidence_path}"], cwd=repository, text=True).strip()
+    blob = subprocess.check_output(["git", "show", f"{commit}:{relative_evidence_path}"], cwd=repository)
+    event = event_path.read_text(encoding="utf-8")
+    event = re.sub(r"(?m)^Evidence commit: [0-9a-f]{40}$", f"Evidence commit: {commit}", event)
+    event = re.sub(r"(?m)^Evidence blob OID: [0-9a-f]{40,64}$", f"Evidence blob OID: {oid}", event)
+    event = re.sub(r"(?m)^Evidence file SHA-256: [0-9a-f]{64}$", f"Evidence file SHA-256: {hashlib.sha256(blob).hexdigest()}", event)
+    event_path.write_text(event, encoding="utf-8")
+    event_hash = hashlib.sha256(event_path.read_bytes()).hexdigest()
+    index_path = campaign / "anomalies" / "index.md"
+    index_path.write_text(
+        re.sub(
+            r"(?m)(\| A001 \|.*\| )[0-9a-f]{64}( \|)",
+            rf"\g<1>{event_hash}\g<2>",
+            index_path.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
     )
 
 
@@ -1067,6 +1112,73 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertIn(
                 "anomaly A001 index reason missing detected category: frozen-skill-bundle-byte-hash-mismatch",
                 failures,
+            )
+
+    def test_historical_evidence_prompts_are_compared_to_complete_canonical_bytes(self) -> None:
+        def reorder_opening(prompt: str) -> str:
+            first, second, remainder = prompt.split("\n\n", 2)
+            return f"{second}\n\n{first}\n\n{remainder}"
+
+        bundle_prefix = (
+            "\n\nUse this complete frozen skill bundle as operating guidance; "
+            "do not load files yourself:\n[FROZEN_SKILL_BUNDLE_START]"
+        )
+        bundle_end = "[FROZEN_SKILL_BUNDLE_END]"
+
+        def remove_bundle(prompt: str) -> str:
+            start = prompt.index(bundle_prefix)
+            end = prompt.index(bundle_end, start) + len(bundle_end)
+            return prompt[:start] + prompt[end:]
+
+        def move_bundle(prompt: str) -> str:
+            start = prompt.index(bundle_prefix)
+            end = prompt.index(bundle_end, start) + len(bundle_end)
+            block = prompt[start:end]
+            return prompt[:start] + prompt[end:] + block
+
+        mutations = (
+            ("persuasion", "extra text", lambda prompt: prompt.replace("\n\nPublic scenario:", "\n\nUNRECORDED CONTEXT\n\nPublic scenario:", 1)),
+            ("persuasion", "omitted text", lambda prompt: prompt.replace("You must not use tools.\n\n", "", 1)),
+            ("persuasion", "reordered text", reorder_opening),
+            ("candidate", "extra text", lambda prompt: prompt.replace("\n\nComplete persona card:", "\n\nUNRECORDED CONTEXT\n\nComplete persona card:", 1)),
+            ("candidate", "omitted text", lambda prompt: prompt.replace("You must not use tools. ", "", 1)),
+            ("candidate", "reordered text", reorder_opening),
+            ("persuasion", "moved bundle", move_bundle),
+            ("persuasion", "missing bundle", remove_bundle),
+        )
+        for role, mutation_name, transform in mutations:
+            with self.subTest(role=role, mutation=mutation_name):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    event_path, _ = add_valid_anomaly(campaign, index_reason="timeout")
+                    evidence_path = campaign.parent / "evidence" / "P1-skill-R1.md"
+                    evidence_path.write_text(
+                        rewrite_initialization_prompt(
+                            evidence_path.read_text(encoding="utf-8"), role, transform
+                        ),
+                        encoding="utf-8",
+                    )
+                    repoint_anomaly_to_recommitted_evidence(campaign, event_path)
+                    self.assertIn(
+                        "anomaly A001 index reason missing detected category: initialization-contract-deviation",
+                        validate_campaign(campaign),
+                    )
+
+    def test_anomaly_retry_id_must_name_its_exact_canonical_retry_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                index_path.read_text(encoding="utf-8").replace(
+                    "| 2026-07-17T13:00:00+08:00 | none |",
+                    "| 2026-07-17T13:00:00+08:00 | P5-baseline-R1 |",
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 retry_id must match canonical retry artifact: P1-skill-R1-retry-1",
+                validate_campaign(campaign),
             )
 
     def test_persuasion_start_signal_is_exact_and_precedes_opening_turn(self) -> None:
