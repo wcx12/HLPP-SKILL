@@ -26,9 +26,23 @@ def verify_checkout(root: Path, campaign_relative: str) -> list[str]:
         return [str(error)]
 
     campaign = PurePosixPath(campaign_relative)
-    if campaign.is_absolute() or ".." in campaign.parts:
-        return [f"campaign path escapes repository: {campaign_relative}"]
     normalized_campaign = campaign.as_posix().rstrip("/")
+    if (
+        not normalized_campaign
+        or campaign.is_absolute()
+        or ".." in campaign.parts
+        or "\\" in campaign_relative
+        or ":" in campaign_relative
+        or campaign_relative != normalized_campaign
+    ):
+        return [f"campaign path is not canonical repository-relative POSIX: {campaign_relative}"]
+    campaign_path = (repo.root / normalized_campaign).resolve()
+    try:
+        campaign_path.relative_to(repo.root)
+    except ValueError:
+        return [f"campaign path escapes repository: {campaign_relative}"]
+    if not campaign_path.is_dir():
+        return [f"campaign scope is missing or not a directory: {campaign_relative}"]
     try:
         tracked = _nul_paths(
             repo.bytes("ls-files", "-z", "--", normalized_campaign)
@@ -46,6 +60,9 @@ def verify_checkout(root: Path, campaign_relative: str) -> list[str]:
         status = repo.text("status", "--porcelain=v1", "-z")
     except (GitCommandError, UnicodeDecodeError) as error:
         return [f"unable to inspect checkout: {error}"]
+
+    if not tracked:
+        failures.append(f"campaign scope has zero tracked files: {campaign_relative}")
 
     for relative_path in sorted(tracked):
         try:

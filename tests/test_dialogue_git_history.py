@@ -29,7 +29,7 @@ def run_git(
 
 
 def make_repo(root: Path, *, autocrlf: str = "false") -> None:
-    run_git(root, "init", "-q")
+    run_git(root, "init", "-q", "-b", "main")
     run_git(root, "config", "user.name", "Dialogue History Tests")
     run_git(root, "config", "user.email", "dialogue-history@example.invalid")
     run_git(root, "config", "core.autocrlf", autocrlf)
@@ -65,13 +65,22 @@ class DialogueGitHistoryTests(unittest.TestCase):
             outside.mkdir()
             with self.assertRaises(ValueError):
                 GitRepo.discover(outside)
+            with self.assertRaises(ValueError):
+                GitRepo.discover(root / "missing")
+            outside_file = root / "not-a-directory.txt"
+            outside_file.write_text("not a repository", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                GitRepo.discover(outside_file)
 
             repository = root / "repository"
             repository.mkdir()
             make_repo(repository)
+            self.assertEqual("main", run_git(repository, "branch", "--show-current"))
             anchor = commit_file(
                 repository, "campaign/one.md", b"one\n", "anchor", "2026-07-17T01:00:00+00:00"
             )
+            with self.assertRaises(ValueError):
+                GitRepo.discover(repository / "campaign" / "one.md")
             nested = repository / "campaign" / "nested"
             nested.mkdir()
             discovered = GitRepo.discover(nested)
@@ -175,7 +184,7 @@ class DialogueGitHistoryTests(unittest.TestCase):
             right = commit_file(
                 root, "right.md", b"right\n", "right", "2040-01-01T00:00:00+00:00"
             )
-            run_git(root, "checkout", "-q", "master")
+            run_git(root, "checkout", "-q", "main")
             run_git(
                 root,
                 "merge",
@@ -258,6 +267,17 @@ class DialogueGitHistoryTests(unittest.TestCase):
                 root, "campaign/good.md", b"good\n", "good", "2026-07-17T01:00:00+00:00"
             )
             self.assertEqual([], verify_checkout(root, "campaign"))
+            (root / "empty").mkdir()
+            invalid_scopes = (
+                "campaign\\nested",
+                "C:/campaign",
+                "campaign/../campaign",
+                "missing",
+                "empty",
+            )
+            for scope in invalid_scopes:
+                with self.subTest(scope=scope):
+                    self.assertNotEqual([], verify_checkout(root, scope))
             cli = subprocess.run(
                 [
                     sys.executable,
@@ -272,6 +292,37 @@ class DialogueGitHistoryTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(0, cli.returncode, cli.stderr.decode("utf-8"))
+            missing_scope_cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("verify_dialogue_checkout_bytes.py")),
+                    "--root",
+                    str(root),
+                    "--campaign",
+                    "missing",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(1, missing_scope_cli.returncode)
+            self.assertNotIn(b"Traceback", missing_scope_cli.stderr)
+
+            nonexistent_root_cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("verify_dialogue_checkout_bytes.py")),
+                    "--root",
+                    str(root / "does-not-exist"),
+                    "--campaign",
+                    "campaign",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(1, nonexistent_root_cli.returncode)
+            self.assertNotIn(b"Traceback", nonexistent_root_cli.stderr)
 
             path = root / "campaign/good.md"
             mutations = (

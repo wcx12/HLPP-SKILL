@@ -25,16 +25,24 @@ class GitRepo:
 
     @classmethod
     def discover(cls, path: Path) -> "GitRepo":
-        start = path.resolve()
-        if start.is_file():
-            start = start.parent
-        completed = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=start,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+        try:
+            start = path.resolve()
+        except OSError as error:
+            raise ValueError(f"unable to resolve Git discovery path: {path}") from error
+        if not start.exists():
+            raise ValueError(f"Git discovery path does not exist: {start}")
+        if not start.is_dir():
+            raise ValueError(f"Git discovery path is not a directory: {start}")
+        try:
+            completed = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=start,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+        except OSError as error:
+            raise ValueError(f"unable to inspect Git worktree: {start}") from error
         if completed.returncode != 0:
             raise ValueError(f"not inside a Git worktree: {start}")
         try:
