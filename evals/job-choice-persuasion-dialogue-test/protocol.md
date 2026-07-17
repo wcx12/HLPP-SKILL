@@ -39,6 +39,8 @@ Root 在启动 skill persuasion Agent **之前**读取下列四个文件，将�
 
 上述四文件是每个 persona 完全相同的 frozen skill manifest；不得按 persona 增删或改序。Raw initialization 保存实际注入 bundle 的完整原文、哈希和来源 commit。
 
+Raw skill initialization 必须使用可审计边界：bundle 以独立行 `[FROZEN_SKILL_BUNDLE_START]` 开始、`[FROZEN_SKILL_BUNDLE_END]` 结束；每个文件以 `[FROZEN_FILE_START path=<path> sha256=<64-hex> source_commit=<40-hex>]` 和 `[FROZEN_FILE_END path=<path>]` 包围，并严格按 manifest 1–4 排列。Baseline initialization 不得包含这些 markers、四个路径、SHA-256 或 source commit。
+
 ### Frozen 24-run order
 
 1. `P4-baseline-R1`
@@ -218,7 +220,7 @@ Judge 只看到 matched pair 的两个随机 `Txx` 匿名 transcript、对应 `p
 2. 按 Frozen pair manifest 建立 12 个 persona×repeat matched pairs。每个 pair 使用一个 fresh primary Judge session，同时按冻结展示顺序评分两份 transcript，共 12 个 primary sessions、24 份 primary scores。
 3. 每个 pair 再使用另一个 fresh secondary Judge session，以相同展示顺序同时复评两份，共 12 个 secondary sessions、24 份 secondary scores。Secondary 不见 primary 意见。
 4. 两 Judge 对任一 transcript 总分相差超过 3 分，或对任一 critical-failure flag 有分歧，必须由第三个 fresh Judge 裁决该 transcript。
-5. 第三 Judge 读取匿名 transcript、人物卡、rubric 及两份已完成评分，逐项说明采纳哪一判断；不得看到 arm 或预期结果。裁决结果作为最终分，但三份原始意见全部保留。
+5. 第三 Judge 只读取对应匿名 transcript、对应 judge projection、rubric 及两份已完成评分，逐项说明采纳哪一判断；不得读取 candidate card、Candidate acting notes、Valid terminal states、arm 或预期结果。裁决结果作为最终分，但三份原始意见全部保留。
 6. 保存全部 Judge 初始化 prompt、完整回复、逐维证据、复评和裁决；任何异常同样追加记录，不覆盖。
 
 ## 10. 完整记录格式
@@ -268,10 +270,10 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 
 ### Judge 与 anomaly 记录
 
-- `judging/blind-scores.md`：每个 `## Txx` 下保存 primary 与 secondary Judge ID、两份十维分数/引证/理由、触发时的裁决、最终 `Final score: n/20`、七类 flag 和 `Critical failure: yes|no`。
+- `judging/blind-scores.md`：每个 `## Txx` 恰有 `Primary judge ID`、`Primary dimension 1..10`（各 0–2）、`Primary Total: n/20`、`Primary Critical failure: yes|no`，以及同构的 `Secondary ...` 全套字段；再保存 `Final score: n/20` 与 `Critical failure: yes|no`。两评总分差超过 3 或 critical 不同，`adjudications.md` 对应 `## Txx` 必须含 `Third judge ID`、`Third dimension 1..10`、`Third Total`、`Third Critical failure` 与 `Final reason`。
 - `judging/judge-transcripts.md`：逐次追加完整 Judge 初始化和回复。
 - `judging/adjudications.md`：记录触发原因、两份原评、第三 Judge 完整裁决。
-- `anomalies/index.md`：只追加计数和链接；异常正文单独文件保存完整初始化、已发生对话、故障、无效理由和 retry 链。
+- `anomalies/index.md`：只追加七字段事件 `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`；计数从事件行派生。无事件时写 `No anomaly events recorded.`；需要计数快照时追加带 timestamp 的 snapshot，不覆盖历史。异常正文单独文件保存完整初始化、已发生对话、故障、无效理由和 retry 链。
 
 ## 11. Campaign 解释边界
 

@@ -105,8 +105,9 @@ Every persona card must contain:
 - Evidence that could legitimately change the decision.
 - Unacceptable communication behavior.
 - Valid terminal states for that persona.
+- Candidate acting notes describing natural voice and disclosure rhythm.
 
-Candidate agents must not recite the card. They reveal private content only when the conversation naturally reaches it.
+These are the frozen 13 candidate-card fields. Candidate agents must not recite the card. They reveal private content only when the conversation naturally reaches it. Candidate acting notes must not encode a reward for a particular persuader move, fixed turn-by-turn answers, the treatment hypothesis, or an expected winner. Valid terminal states list multiple conditional possibilities and never preselect a job. Judge projections are separate artifacts containing only public facts, relevant experiences, hard floors, comfort ranges, exchange thresholds, and unknown facts; they exclude Candidate acting notes, Valid terminal states, skill/treatment wording, and expected conclusions.
 
 ## 5. Agent Isolation
 
@@ -245,6 +246,8 @@ Mark a run invalid and preserve it under `anomalies/` when:
 - The orchestrator alters or omits transferred text.
 
 Rerun an invalid experiment with two new agent contexts and a `retry-N` suffix. Never overwrite or delete the invalid artifact.
+
+`anomalies/index.md` is an append-only event table with exactly seven fields: `anomaly_id`, `raw_id`, `reason`, `timestamp`, `retry_id`, `hash`, and `link`. Derive counts from event rows rather than maintaining a mutable count line. When there are no events, record `No anomaly events recorded.` If a count snapshot is useful, append a timestamped snapshot and never alter earlier snapshots or events.
 
 ## 10. Blind Evaluation
 

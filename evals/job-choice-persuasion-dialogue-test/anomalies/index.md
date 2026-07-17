@@ -6,3 +6,5 @@
 
 | anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |
 |---|---|---|---|---|---|---|
+
+No anomaly events recorded.

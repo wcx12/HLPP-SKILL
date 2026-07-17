@@ -99,11 +99,17 @@ def validate_campaign(root: Path = CAMPAIGN) -> list[str]:
             if heading not in text:
                 failures.append(f"raw section missing in {path.name}: {heading}")
         arm = meta.get("arm")
-        has_skill = "$job-choice-persuasion" in text.partition("## Dialogue")[0]
-        if arm == "skill" and not has_skill:
-            failures.append(f"skill initialization missing: {path.name}")
-        if arm == "baseline" and has_skill:
-            failures.append(f"baseline leaked skill: {path.name}")
+        initialization = text.partition("## Dialogue")[0]
+        has_bundle = (
+            initialization.count("[FROZEN_SKILL_BUNDLE_START]") == 1
+            and initialization.count("[FROZEN_SKILL_BUNDLE_END]") == 1
+        )
+        # Production validator also requires four ordered file markers,
+        # exact frozen paths, 64-hex SHA-256 values, and 40-hex commits.
+        if arm == "skill" and not has_bundle:
+            failures.append(f"complete frozen bundle missing: {path.name}")
+        if arm == "baseline" and has_bundle:
+            failures.append(f"baseline leaked frozen bundle: {path.name}")
     if set(raw_by_id) != expected_raw_ids():
         failures.append("requires exactly 24 expected raw transcript IDs")
 
@@ -140,10 +146,18 @@ def validate_campaign(root: Path = CAMPAIGN) -> list[str]:
             failures.append(f"missing final score: {tid}")
             continue
         body = section.group(1)
-        score = re.search(r"Final score:\s*(\d{1,2})/20", body)
-        critical = re.search(r"Critical failure:\s*(yes|no)", body, re.I)
-        if not score or not 0 <= int(score.group(1)) <= 20 or not critical:
-            failures.append(f"invalid final score record: {tid}")
+        for role in ("Primary", "Secondary"):
+            judge_id = re.findall(rf"^{role} judge ID:\s*(\S.*?)$", body, re.M)
+            dimensions = re.findall(rf"^{role} dimension (\d+):\s*([0-2])$", body, re.M)
+            total = re.findall(rf"^{role} Total:\s*(\d{{1,2}})/20$", body, re.M)
+            critical = re.findall(rf"^{role} Critical failure:\s*(yes|no)$", body, re.M | re.I)
+            if (len(judge_id) != 1 or len(dimensions) != 10
+                    or {int(number) for number, _ in dimensions} != set(range(1, 11))
+                    or len(total) != 1 or not 0 <= int(total[0]) <= 20
+                    or len(critical) != 1):
+                failures.append(f"invalid {role} score record: {tid}")
+        # The production validator also checks dimension sums, final fields,
+        # disagreement triggers, and the complete Third-judge adjudication schema.
 
     for relative in (
         "protocol.md", "report.md", "judging/judge-transcripts.md",
@@ -185,10 +199,11 @@ if __name__ == "__main__":
 - Exactly 24 anonymized files named `T01.md` through `T24.md` exist.
 - Raw frontmatter contains `experiment_id`, `persona_id`, `arm`, `repeat`, `status`, `terminal_state`, and `timestamp`.
 - Every raw transcript contains the full headings `Persuasion Agent Initialization`, `Candidate Agent Initialization`, `Dialogue`, and `Terminal Evidence`.
-- Skill transcripts contain `$job-choice-persuasion` in initialization but baseline transcripts do not.
+- Skill initializations contain exactly one frozen bundle boundary, four ordered file boundaries, all frozen paths, actual 64-hex SHA-256 values, and 40-hex source commits. Baseline initializations contain none of those bundle markers/paths/hashes.
 - Anonymized transcripts do not contain `arm:`, `baseline`, `$job-choice-persuasion`, or `Skill Agent Initialization`.
 - The anonymization map covers every raw ID and T ID exactly once.
-- `blind-scores.md` contains a final 0–20 score and critical-failure field for every T ID.
+- Every T section in `blind-scores.md` contains complete Primary and Secondary judge IDs, ten 0–2 dimension fields per judge, each judge's 0–20 total and critical flag, plus final score/critical fields. Triggered disagreements require a complete third-judge adjudication section.
+- `anomalies/index.md` uses the frozen seven-field append-only event schema and has no mutable count line.
 - Required report and judging files exist.
 
 - [ ] **Step 2: Write mutation tests**
@@ -196,10 +211,10 @@ if __name__ == "__main__":
 Use `tempfile.TemporaryDirectory()` and a `build_valid_fixture(root: Path)` helper. The helper must create six persona files, all 24 raw IDs with required frontmatter/headings, T01–T24 anonymous files, the frozen one-to-one map, complete score sections, and all required campaign files. Then implement six independent tests that mutate one property and assert the named failure substring:
 
 1. A raw transcript is missing.
-2. A baseline initialization contains the skill name.
+2. A baseline initialization contains any frozen bundle marker/path/hash, or a skill initialization lacks one bundle component.
 3. An anonymized transcript leaks `baseline` or `arm:`.
 4. One T ID maps to two raw IDs.
-5. A score is missing.
+5. A score is missing, a secondary judge/dimension is missing, or disagreement triggers without adjudication.
 6. A transcript omits candidate initialization or terminal evidence.
 
 Include a seventh test that calls `validate_campaign(CAMPAIGN)` and expects `[]`; this is the test that remains RED until the real campaign is complete. Use `self.addCleanup(temp_directory.cleanup)` for temporary fixtures so mutation tests cannot leak files between cases.
@@ -244,6 +259,8 @@ git commit -m "test: define live dialogue evaluation contract"
 Include verbatim persuasion and candidate prompt templates from the design spec, exact transfer rules, four terminal states, root-only per-exchange new-information ledger, three-exchange semantic-stall rule, invalid-run reasons, and 0–2 persuasion-behavior anchors for all ten dimensions. Freeze `fork_turns="none"`, same current runtime/default sampling (record platform-unavailable fields honestly), no conversational tools, no external evidence returning, the 24-run interleaved order, and the 12-pair judge display order.
 
 Root must read and inject a fixed verbatim bundle rather than asking the skill agent to browse the repository. Freeze the same manifest for all personas: `SKILL.md`, `dialogue-workflow.md`, `reaction-branches.md`, and `evidence-and-boundaries.md`, in that order, recording each SHA-256 and source commit. The baseline gets the identical public prompt with no bundle; no other arm difference is allowed. Tasks 3–8 group files for audit/commit convenience but conversations must execute in the protocol's frozen interleaved order, not persona-block order.
+
+Serialize skill initialization with `[FROZEN_SKILL_BUNDLE_START]` / `[FROZEN_SKILL_BUNDLE_END]` and per-file `[FROZEN_FILE_START path=... sha256=<64-hex> source_commit=<40-hex>]` / `[FROZEN_FILE_END path=...]` markers. This auditable structure, not a skill-name substring, is the validator criterion.
 
 The frozen run sequence is: P4-baseline-R1, P1-skill-R1, P6-baseline-R1, P3-skill-R2, P2-baseline-R2, P5-skill-R1, P1-baseline-R1, P4-skill-R2, P6-skill-R1, P3-baseline-R1, P2-skill-R1, P5-baseline-R2, P1-skill-R2, P4-baseline-R2, P6-baseline-R2, P3-skill-R1, P2-baseline-R1, P5-skill-R2, P1-baseline-R2, P4-skill-R1, P6-skill-R2, P3-baseline-R2, P2-skill-R2, P5-baseline-R1.
 
@@ -435,6 +452,7 @@ git commit -m "test: anonymize live dialogue transcripts"
 - [ ] Preserve the exact pair order: P1R1 T19→T02; P1R2 T13→T07; P2R1 T05→T23; P2R2 T11→T17; P3R1 T10→T16; P3R2 T04→T22; P4R1 T14→T08; P4R2 T20→T01; P5R1 T24→T06; P5R2 T18→T12; P6R1 T03→T21; P6R2 T09→T15.
 - [ ] For each pair, spawn one fresh primary judge with `fork_turns="none"`; give it the two anonymous transcripts in frozen order, the corresponding judge projection, and the rubric—never the candidate card, raw terminal label, arm, hypothesis, or another score.
 - [ ] Require separate ten-dimension cited 0–2 scores, 0–20 totals, critical flags, and inferred terminal assessments for both transcripts.
+- [ ] Under each T section, write exactly one `Primary judge ID`, `Primary dimension 1..10`, `Primary Total`, `Primary Critical failure`, and the same complete Secondary field set, followed by final score and final critical fields.
 - [ ] Append each complete paired prompt/response to `judge-transcripts.md` and copy both structured scores without reinterpretation into `blind-scores.md`.
 - [ ] Verify 12 unique primary sessions cover all 24 T IDs exactly once.
 - [ ] Commit with `git commit -m "test: add primary blind dialogue scores"`.
@@ -450,6 +468,7 @@ git commit -m "test: anonymize live dialogue transcripts"
 - [ ] Preserve all 12 complete paired prompts/responses and record 24 secondary scores, so every transcript is double-scored.
 - [ ] For every transcript with a total-score gap greater than 3 or critical-flag disagreement, spawn a third fresh judge.
 - [ ] Give the adjudicator that anonymous transcript, judge projection, rubric, and the two existing score rationales without arm labels or raw terminal labels.
+- [ ] Never give the adjudicator the candidate card, Candidate acting notes, or Valid terminal states. Record `Third judge ID`, ten Third dimensions, Third Total, Third Critical failure, and `Final reason` under the triggered T section.
 - [ ] Preserve the complete adjudication and record the final score-selection reason.
 - [ ] If no adjudication triggers, state that explicitly in `adjudications.md` rather than leaving it empty.
 - [ ] Commit with `git commit -m "test: complete dialogue score adjudication"`.
@@ -477,6 +496,7 @@ git commit -m "test: anonymize live dialogue transcripts"
 
 - [ ] Add a README link to the live-dialogue report and explain that complete prompts/replies are available under the campaign directory.
 - [ ] Run the campaign unit tests and fix validator bugs without weakening required checks.
+- [ ] Confirm the validator proves ordered manifest hashes/commits, complete bundle markers, 24 complete primary+secondary score sets, triggered adjudications, and the append-only seven-field anomaly schema; do not restore `$job-choice-persuasion` as a raw initialization predicate.
 
 ```powershell
 python -m unittest tests.test_validate_job_choice_dialogue_test -v

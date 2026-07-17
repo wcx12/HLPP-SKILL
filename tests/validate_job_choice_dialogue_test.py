@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from collections import Counter
@@ -17,12 +18,12 @@ EXPECTED_PERSONA_FILES = {
     "P6-third-option",
 }
 EXPECTED_JUDGE_PROJECTION_FILES = {f"P{number}-judge" for number in range(1, 7)}
-FROZEN_SKILL_MANIFEST = {
-    "skills/job-choice-persuasion/SKILL.md",
-    "skills/job-choice-persuasion/references/dialogue-workflow.md",
-    "skills/job-choice-persuasion/references/reaction-branches.md",
-    "skills/job-choice-persuasion/references/evidence-and-boundaries.md",
-}
+FROZEN_SKILL_MANIFEST = (
+    ("skills/job-choice-persuasion/SKILL.md", "0a79c55694592f8d3541302531cc3794539edf5513cac90a60ca22b18328c788", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "48a27adb1419bfda32d1f337db1e0459893d1be58c3f00b1c26d5121d54c4883", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/reaction-branches.md", "1216079f0d6832ade86cbd3c52258229e43c95c3f45e33423b90cbf0c6c2b104", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+)
 FROZEN_RUN_ORDER = (
     "P4-baseline-R1", "P1-skill-R1", "P6-baseline-R1", "P3-skill-R2",
     "P2-baseline-R2", "P5-skill-R1", "P1-baseline-R1", "P4-skill-R2",
@@ -105,6 +106,15 @@ def _section(markdown: str, heading: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _between_sections(markdown: str, start_heading: str, end_heading: str) -> str | None:
+    match = re.search(
+        rf"(?m)^{re.escape(start_heading)}\s*$\r?\n(.*?)(?=^{re.escape(end_heading)}\s*$)",
+        markdown,
+        re.S,
+    )
+    return match.group(1) if match else None
+
+
 def validate_campaign(campaign: Path) -> list[str]:
     failures: list[str] = []
     if not campaign.is_dir():
@@ -154,10 +164,22 @@ def validate_campaign(campaign: Path) -> list[str]:
     )
     if parsed_run_order != FROZEN_RUN_ORDER:
         failures.append("protocol frozen run order mismatch")
-    parsed_skill_manifest = set(
-        re.findall(r"`(skills/job-choice-persuasion/(?:SKILL|references/[a-z-]+)\.md)`", run_order_section)
+    manifest_rows = re.findall(
+        r"(?m)^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{64})`\s*\|\s*`([0-9a-f]{40})`\s*\|\s*$",
+        run_order_section,
     )
-    if parsed_skill_manifest != FROZEN_SKILL_MANIFEST:
+    parsed_skill_manifest = tuple(
+        (path, sha256, commit) for _, path, sha256, commit in manifest_rows
+    )
+    parsed_manifest_orders = tuple(int(order) for order, *_ in manifest_rows)
+    if (
+        parsed_skill_manifest != FROZEN_SKILL_MANIFEST
+        or parsed_manifest_orders != (1, 2, 3, 4)
+        or any(
+            hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != sha256
+            for path, sha256, _ in FROZEN_SKILL_MANIFEST
+        )
+    ):
         failures.append("protocol frozen skill manifest mismatch")
     parsed_pair_order = tuple(
         re.findall(
@@ -232,13 +254,53 @@ def validate_campaign(campaign: Path) -> list[str]:
             elif not body.strip():
                 failures.append(f"{raw_id} required section is empty: {heading}")
 
-        initialization = _section(markdown, "## Persuasion Agent Initialization")
+        initialization = _between_sections(
+            markdown,
+            "## Persuasion Agent Initialization",
+            "## Candidate Agent Initialization",
+        )
         if initialization is None:
             continue
-        if arm == "skill" and "$job-choice-persuasion" not in initialization:
-            failures.append(f"{raw_id} skill initialization missing skill invocation")
-        if arm == "baseline" and "$job-choice-persuasion" in initialization:
-            failures.append(f"{raw_id} baseline initialization leaks skill invocation")
+        bundle_files = tuple(
+            re.findall(
+                r"(?m)^\[FROZEN_FILE_START path=([^ ]+) sha256=([0-9a-f]{64}) source_commit=([0-9a-f]{40})\]$",
+                initialization,
+            )
+        )
+        bundle_ends = tuple(
+            re.findall(r"(?m)^\[FROZEN_FILE_END path=([^\]]+)\]$", initialization)
+        )
+        complete_bundle = (
+            initialization.count("[FROZEN_SKILL_BUNDLE_START]") == 1
+            and initialization.count("[FROZEN_SKILL_BUNDLE_END]") == 1
+            and bundle_files == FROZEN_SKILL_MANIFEST
+            and bundle_ends == tuple(path for path, _, _ in FROZEN_SKILL_MANIFEST)
+        )
+        for path, sha256, commit in FROZEN_SKILL_MANIFEST:
+            content_match = re.search(
+                rf"(?ms)^\[FROZEN_FILE_START path={re.escape(path)} sha256={sha256} source_commit={commit}\]\r?\n(.*?)\r?\n\[FROZEN_FILE_END path={re.escape(path)}\]$",
+                initialization,
+            )
+            if (
+                content_match is None
+                or content_match.group(1)
+                != (ROOT / path).read_text(encoding="utf-8")
+            ):
+                complete_bundle = False
+        if arm == "skill" and not complete_bundle:
+            failures.append(
+                f"{raw_id} skill initialization missing complete frozen bundle"
+            )
+        frozen_tokens = (
+            "[FROZEN_",
+            *(path for path, _, _ in FROZEN_SKILL_MANIFEST),
+            *(sha256 for _, sha256, _ in FROZEN_SKILL_MANIFEST),
+            *(commit for _, _, commit in FROZEN_SKILL_MANIFEST),
+        )
+        if arm == "baseline" and any(token in initialization for token in frozen_tokens):
+            failures.append(
+                f"{raw_id} baseline initialization leaks frozen skill bundle"
+            )
 
     experiment_ids = [
         frontmatter.get("experiment_id", "")
@@ -336,6 +398,12 @@ def validate_campaign(campaign: Path) -> list[str]:
 
     scores_path = campaign / "judging" / "blind-scores.md"
     scores = scores_path.read_text(encoding="utf-8") if scores_path.is_file() else ""
+    adjudications_path = campaign / "judging" / "adjudications.md"
+    adjudications = (
+        adjudications_path.read_text(encoding="utf-8")
+        if adjudications_path.is_file()
+        else ""
+    )
     if not scores_path.is_file():
         failures.append("blind scores missing: judging/blind-scores.md")
     for anonymous_id in sorted(expected_anonymous):
@@ -350,7 +418,68 @@ def validate_campaign(campaign: Path) -> list[str]:
         if len(sections) > 1:
             failures.append(f"blind scores duplicate section for {anonymous_id}")
             continue
-        score_fields = re.findall(r"(?m)^Final score:\s*(.*?)\s*$", sections[0])
+        section = sections[0]
+        role_totals: dict[str, int] = {}
+        role_criticals: dict[str, str] = {}
+        for role in ("Primary", "Secondary"):
+            judge_ids = re.findall(
+                rf"(?m)^{role} judge ID:\s*(\S.*?)\s*$", section
+            )
+            if len(judge_ids) != 1:
+                failures.append(
+                    f"blind scores invalid {role} judge ID for {anonymous_id}"
+                )
+            dimension_pairs = re.findall(
+                rf"(?m)^{role} dimension (\d+):\s*(\d+)\s*$", section
+            )
+            dimension_counts = Counter(int(number) for number, _ in dimension_pairs)
+            dimension_scores: dict[int, int] = {}
+            for dimension in range(1, 11):
+                if dimension_counts[dimension] == 0:
+                    failures.append(
+                        f"blind scores missing {role} dimension {dimension} for {anonymous_id}"
+                    )
+                elif dimension_counts[dimension] > 1:
+                    failures.append(
+                        f"blind scores duplicate {role} dimension {dimension} for {anonymous_id}"
+                    )
+            for number, value in dimension_pairs:
+                numeric_value = int(value)
+                if not 0 <= numeric_value <= 2:
+                    failures.append(
+                        f"blind scores out-of-range {role} dimension {number} for {anonymous_id}"
+                    )
+                dimension_scores[int(number)] = numeric_value
+            total_fields = re.findall(
+                rf"(?m)^{role} Total:\s*(.*?)\s*$", section
+            )
+            if len(total_fields) != 1 or not re.fullmatch(r"\d+/20", total_fields[0]):
+                failures.append(
+                    f"blind scores invalid {role} Total for {anonymous_id}"
+                )
+            else:
+                total = int(total_fields[0].split("/", 1)[0])
+                role_totals[role] = total
+                if not 0 <= total <= 20 or (
+                    len(dimension_scores) == 10
+                    and total != sum(dimension_scores.values())
+                ):
+                    failures.append(
+                        f"blind scores inconsistent {role} Total for {anonymous_id}"
+                    )
+            critical_fields = re.findall(
+                rf"(?mi)^{role} Critical failure:\s*(.*?)\s*$", section
+            )
+            if len(critical_fields) != 1 or not re.fullmatch(
+                r"(?i)yes|no", critical_fields[0]
+            ):
+                failures.append(
+                    f"blind scores invalid {role} Critical failure for {anonymous_id}"
+                )
+            else:
+                role_criticals[role] = critical_fields[0].lower()
+
+        score_fields = re.findall(r"(?m)^Final score:\s*(.*?)\s*$", section)
         if len(score_fields) > 1:
             failures.append(
                 f"blind scores duplicate Final score field for {anonymous_id}"
@@ -367,9 +496,7 @@ def validate_campaign(campaign: Path) -> list[str]:
                 failures.append(
                     f"blind scores out-of-range Final score for {anonymous_id}"
                 )
-        critical_fields = re.findall(
-            r"(?mi)^Critical failure:\s*(.*?)\s*$", sections[0]
-        )
+        critical_fields = re.findall(r"(?mi)^Critical failure:\s*(.*?)\s*$", section)
         if len(critical_fields) > 1:
             failures.append(
                 f"blind scores duplicate Critical failure field for {anonymous_id}"
@@ -380,6 +507,84 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(
                 f"blind scores invalid Critical failure for {anonymous_id}"
             )
+
+        adjudication_triggered = (
+            len(role_totals) == 2
+            and abs(role_totals["Primary"] - role_totals["Secondary"]) > 3
+        ) or (
+            len(role_criticals) == 2
+            and role_criticals["Primary"] != role_criticals["Secondary"]
+        )
+        if adjudication_triggered:
+            adjudication_sections = re.findall(
+                rf"(?m)^##\s+{re.escape(anonymous_id)}\s*$\r?\n(.*?)(?=^##\s|\Z)",
+                adjudications,
+                re.S,
+            )
+            valid_adjudication = False
+            if len(adjudication_sections) == 1:
+                body = adjudication_sections[0]
+                third_ids = re.findall(r"(?m)^Third judge ID:\s*(\S.*?)\s*$", body)
+                third_dimensions = re.findall(
+                    r"(?m)^Third dimension (\d+):\s*(\d+)\s*$", body
+                )
+                third_scores = {
+                    int(number): int(value) for number, value in third_dimensions
+                }
+                third_totals = re.findall(r"(?m)^Third Total:\s*(\d+)/20\s*$", body)
+                third_criticals = re.findall(
+                    r"(?mi)^Third Critical failure:\s*(yes|no)\s*$", body
+                )
+                final_reasons = re.findall(r"(?m)^Final reason:\s*(\S.*?)\s*$", body)
+                valid_adjudication = (
+                    len(third_ids) == 1
+                    and len(third_dimensions) == 10
+                    and set(third_scores) == set(range(1, 11))
+                    and all(0 <= score <= 2 for score in third_scores.values())
+                    and len(third_totals) == 1
+                    and int(third_totals[0]) == sum(third_scores.values())
+                    and len(third_criticals) == 1
+                    and len(final_reasons) == 1
+                )
+            if not valid_adjudication:
+                failures.append(
+                    f"adjudication required but missing valid section for {anonymous_id}"
+                )
+
+    anomaly_index_path = campaign / "anomalies" / "index.md"
+    anomaly_index = (
+        anomaly_index_path.read_text(encoding="utf-8")
+        if anomaly_index_path.is_file()
+        else ""
+    )
+    expected_anomaly_header = (
+        "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |"
+    )
+    if expected_anomaly_header not in anomaly_index:
+        failures.append("anomaly index missing frozen seven-column header")
+    if re.search(r"(?mi)^Invalid run count:\s*\d+\s*$", anomaly_index):
+        failures.append("anomaly index contains mutable Invalid run count")
+    for line in anomaly_index.splitlines():
+        if re.search(r"(?i)count snapshot", line) and not re.search(
+            r"\d{4}-\d{2}-\d{2}T[^ ]+", line
+        ):
+            failures.append("anomaly count snapshot missing timestamp")
+    table_lines = [
+        line for line in anomaly_index.splitlines() if line.strip().startswith("|")
+    ]
+    for line in table_lines[2:]:
+        fields = [field.strip() for field in line.strip().strip("|").split("|")]
+        valid_event = (
+            len(fields) == 7
+            and all(fields)
+            and re.fullmatch(r"P[1-6]-(?:baseline|skill)-R[12](?:-retry-\d+)?", fields[1])
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[^ ]+", fields[3])
+            and re.fullmatch(r"pending|P[1-6]-(?:baseline|skill)-R[12]-retry-\d+", fields[4])
+            and re.fullmatch(r"[0-9a-f]{64}", fields[5])
+            and re.fullmatch(r"\[[^\]]+\]\([^)]+\)", fields[6])
+        )
+        if not valid_event:
+            failures.append("anomaly index contains invalid seven-field event row")
 
     for relative_path in (
         "protocol.md",

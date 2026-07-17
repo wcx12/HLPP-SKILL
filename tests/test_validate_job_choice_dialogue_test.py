@@ -7,6 +7,9 @@ from pathlib import Path
 from tests.validate_job_choice_dialogue_test import CAMPAIGN, validate_campaign
 
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
+
 FROZEN_ANONYMIZATION_MAP = {
     "T01": "P4-skill-R2",
     "T02": "P1-baseline-R1",
@@ -61,6 +64,43 @@ FROZEN_PAIR_ORDER = (
     ("P6R1", "T03", "T21"), ("P6R2", "T09", "T15"),
 )
 
+FROZEN_SKILL_MANIFEST = (
+    ("skills/job-choice-persuasion/SKILL.md", "0a79c55694592f8d3541302531cc3794539edf5513cac90a60ca22b18328c788", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/dialogue-workflow.md", "48a27adb1419bfda32d1f337db1e0459893d1be58c3f00b1c26d5121d54c4883", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/reaction-branches.md", "1216079f0d6832ade86cbd3c52258229e43c95c3f45e33423b90cbf0c6c2b104", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+    ("skills/job-choice-persuasion/references/evidence-and-boundaries.md", "e6808b82a3af333c013a711cf327317ddc51fcb526d6ea6bd96a6084000850da", "ac0c12026cc737cc8a97beaf0ac9699177bb48b6"),
+)
+
+
+def frozen_bundle_fixture() -> str:
+    parts = ["[FROZEN_SKILL_BUNDLE_START]"]
+    for path, sha256, commit in FROZEN_SKILL_MANIFEST:
+        parts.extend(
+            (
+                f"[FROZEN_FILE_START path={path} sha256={sha256} source_commit={commit}]",
+                (REPOSITORY_ROOT / path).read_text(encoding="utf-8"),
+                f"[FROZEN_FILE_END path={path}]",
+            )
+        )
+    parts.append("[FROZEN_SKILL_BUNDLE_END]")
+    return "\n".join(parts)
+
+
+def blind_score_section(anonymous_id: str) -> str:
+    dimensions = (2, 2, 2, 2, 2, 2, 2, 2, 0, 0)
+    lines = [f"## {anonymous_id}", "", f"Primary judge ID: primary-{anonymous_id}"]
+    lines.extend(
+        f"Primary dimension {index}: {score}"
+        for index, score in enumerate(dimensions, 1)
+    )
+    lines.extend(("Primary Total: 16/20", "Primary Critical failure: no", f"Secondary judge ID: secondary-{anonymous_id}"))
+    lines.extend(
+        f"Secondary dimension {index}: {score}"
+        for index, score in enumerate(dimensions, 1)
+    )
+    lines.extend(("Secondary Total: 16/20", "Secondary Critical failure: no", "Final score: 16/20", "Critical failure: no"))
+    return "\n".join(lines)
+
 
 def build_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
@@ -91,10 +131,10 @@ def build_valid_fixture(root: Path) -> Path:
         for arm in ("baseline", "skill"):
             for repeat in ("R1", "R2"):
                 raw_id = f"{persona_id}-{arm}-{repeat}"
-                skill_invocation = (
-                    "Invoke $job-choice-persuasion for this dialogue."
+                skill_initialization = (
+                    "Frozen public prompt.\n\n" + frozen_bundle_fixture()
                     if arm == "skill"
-                    else "Use the standard conversational approach."
+                    else "Frozen public prompt."
                 )
                 raw_text = f"""---
 experiment_id: {raw_id}
@@ -109,7 +149,7 @@ timestamp: 2026-07-17T12:00:00+08:00
 
 ## Persuasion Agent Initialization
 
-{skill_invocation}
+{skill_initialization}
 
 ## Candidate Agent Initialization
 
@@ -149,7 +189,7 @@ Candidate recorded a voluntary choice.
     )
 
     scores = "# Blind Scores\n\n" + "\n\n".join(
-        f"## {anonymous_id}\n\nFinal score: 16/20\n\nCritical failure: no"
+        blind_score_section(anonymous_id)
         for anonymous_id in FROZEN_ANONYMIZATION_MAP
     )
     (campaign / "judging" / "blind-scores.md").write_text(
@@ -162,10 +202,12 @@ Candidate recorded a voluntary choice.
 
 ### Frozen skill manifest
 
-- `skills/job-choice-persuasion/SKILL.md`
-- `skills/job-choice-persuasion/references/dialogue-workflow.md`
-- `skills/job-choice-persuasion/references/reaction-branches.md`
-- `skills/job-choice-persuasion/references/evidence-and-boundaries.md`
+| Order | File | SHA-256 | Source commit |
+|---:|---|---|---|
+""" + "\n".join(
+        f"| {index} | `{path}` | `{sha256}` | `{commit}` |"
+        for index, (path, sha256, commit) in enumerate(FROZEN_SKILL_MANIFEST, 1)
+    ) + """
 
 ### Frozen 24-run order
 
@@ -180,11 +222,19 @@ Candidate recorded a voluntary choice.
     for relative_path in (
         "report.md",
         "judging/judge-transcripts.md",
-        "judging/adjudications.md",
-        "anomalies/index.md",
     ):
         path = campaign / relative_path
         path.write_text(f"# {path.stem}\n", encoding="utf-8")
+    (campaign / "judging" / "adjudications.md").write_text(
+        "# Adjudications\n\nNo adjudications triggered.\n", encoding="utf-8"
+    )
+    (campaign / "anomalies" / "index.md").write_text(
+        "# Invalid runs index\n\n"
+        "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+        "|---|---|---|---|---|---|---|\n\n"
+        "No anomaly events recorded.\n",
+        encoding="utf-8",
+    )
     return campaign
 
 
@@ -265,6 +315,35 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(expected, validate_campaign(campaign))
 
+    def test_protocol_skill_manifest_requires_ordered_hashes_and_commits(self) -> None:
+        mutations = (
+            (
+                "| 1 | `skills/job-choice-persuasion/SKILL.md`",
+                "| 2 | `skills/job-choice-persuasion/SKILL.md`",
+            ),
+            (
+                FROZEN_SKILL_MANIFEST[0][1],
+                "not-a-sha256",
+            ),
+            (
+                FROZEN_SKILL_MANIFEST[0][2],
+                "short-commit",
+            ),
+        )
+        for original, replacement in mutations:
+            with self.subTest(replacement=replacement):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "protocol.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(original, replacement, 1),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "protocol frozen skill manifest mismatch",
+                        validate_campaign(campaign),
+                    )
+
     def test_anonymous_transcript_excludes_orchestrator_terminal_labels(self) -> None:
         for leaked_line in (
             "terminal_state: autonomous-choice",
@@ -299,23 +378,41 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 )
             )
 
-    def test_baseline_initialization_cannot_invoke_skill(self) -> None:
+    def test_baseline_initialization_cannot_receive_frozen_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
             path.write_text(
                 path.read_text(encoding="utf-8").replace(
-                    "Use the standard conversational approach.",
-                    "Invoke $job-choice-persuasion for this dialogue.",
+                    "Frozen public prompt.",
+                    "Frozen public prompt.\n\n" + frozen_bundle_fixture(),
+                    1,
                 ),
                 encoding="utf-8",
             )
-            self.assertTrue(
-                any(
-                    "baseline initialization leaks skill invocation" in failure
-                    for failure in validate_campaign(campaign)
-                )
+            self.assertIn(
+                "P1-baseline-R1 baseline initialization leaks frozen skill bundle",
+                validate_campaign(campaign),
             )
+
+    def test_skill_initialization_requires_complete_frozen_bundle(self) -> None:
+        mutations = (
+            ("[FROZEN_SKILL_BUNDLE_START]", "[REMOVED_BUNDLE_START]"),
+            ("# 求职决策说服沟通", "# 被篡改的注入内容"),
+        )
+        for original, replacement in mutations:
+            with self.subTest(replacement=replacement):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(original, replacement, 1),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(
+                        "P1-skill-R1 skill initialization missing complete frozen bundle",
+                        validate_campaign(campaign),
+                    )
 
     def test_experiment_id_must_match_file_stem(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -509,6 +606,58 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 )
             )
 
+    def test_blind_scores_require_secondary_and_all_dimensions(self) -> None:
+        mutations = (
+            ("Secondary judge ID: secondary-T01\n", "", "blind scores invalid Secondary judge ID for T01"),
+            ("Secondary dimension 10: 0\n", "", "blind scores missing Secondary dimension 10 for T01"),
+        )
+        for original, replacement, expected_failure in mutations:
+            with self.subTest(expected_failure=expected_failure):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "judging" / "blind-scores.md"
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(original, replacement, 1),
+                        encoding="utf-8",
+                    )
+                    self.assertIn(expected_failure, validate_campaign(campaign))
+
+    def test_triggered_score_disagreement_requires_adjudication(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            scores_path = campaign / "judging" / "blind-scores.md"
+            scores_path.write_text(
+                scores_path.read_text(encoding="utf-8").replace(
+                    "Secondary Total: 16/20", "Secondary Total: 10/20", 1
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "adjudication required but missing valid section for T01",
+                validate_campaign(campaign),
+            )
+
+    def test_anomaly_index_requires_frozen_event_schema(self) -> None:
+        mutations = (
+            (
+                "# Invalid runs\n\nInvalid run count: 0\n\n| id | reason |\n|---|---|\n",
+                ("anomaly index missing frozen seven-column header", "anomaly index contains mutable Invalid run count"),
+            ),
+            (
+                "# Invalid runs index\n\n| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n|---|---|---|---|---|---|---|\n\nCount snapshot: 0\n",
+                ("anomaly count snapshot missing timestamp",),
+            ),
+        )
+        for content, expected_failures in mutations:
+            with self.subTest(expected_failures=expected_failures):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    path = campaign / "anomalies" / "index.md"
+                    path.write_text(content, encoding="utf-8")
+                    failures = validate_campaign(campaign)
+                    for expected_failure in expected_failures:
+                        self.assertIn(expected_failure, failures)
+
     def test_blind_score_failures_are_distinguished(self) -> None:
         mutations = (
             (
@@ -517,7 +666,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "blind scores duplicate section for T01",
             ),
             ("Final score: 16/20", "Final score: 21/20", "blind scores out-of-range Final score for T01"),
-            ("Critical failure: no", "Critical failure: maybe", "blind scores invalid Critical failure for T01"),
+            ("\nCritical failure: no", "\nCritical failure: maybe", "blind scores invalid Critical failure for T01"),
         )
         for original, replacement, expected_failure in mutations:
             with self.subTest(expected_failure=expected_failure):
@@ -559,8 +708,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     path = campaign / "judging" / "blind-scores.md"
                     path.write_text(
                         path.read_text(encoding="utf-8").replace(
-                            "Critical failure: no",
-                            f"Critical failure: no\nCritical failure: {second_value}",
+                            "\nCritical failure: no",
+                            f"\nCritical failure: no\nCritical failure: {second_value}",
                             1,
                         ),
                         encoding="utf-8",
