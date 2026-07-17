@@ -5,8 +5,12 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import dataclass
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
+
+from tests.dialogue_git_history import GitCommandError, GitRepo
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +112,25 @@ RESOLUTION_HEADER = (
     "timestamp | hash | link |"
 )
 RESOLUTION_ID_PATTERN = re.compile(r"R\d{3}")
+LEGACY_ANCHOR = "b1eeb5485773256bf9fae31b7235c28df15bc481"
+CAMPAIGN_RELATIVE = "evals/job-choice-persuasion-dialogue-test"
+
+
+class ValidationPhase(str, Enum):
+    PRECOMMIT = "precommit"
+    FINAL = "final"
+
+
+class CampaignState(str, Enum):
+    S0 = "S0"
+    S1 = "S1"
+    S2 = "S2"
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    state: CampaignState | None
+    failures: tuple[str, ...]
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -422,7 +445,7 @@ def _expected_attempt_task_name(role: str, raw_id: str, ordinal: int) -> str:
     return f"{role}_{normalized_raw_id}_{attempt_suffix}"
 
 
-def validate_campaign(campaign: Path) -> list[str]:
+def _validate_campaign_schema(campaign: Path) -> list[str]:
     failures: list[str] = []
     if not campaign.is_dir():
         return [f"campaign directory missing: {campaign}"]
@@ -1846,6 +1869,139 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(f"required campaign file missing: {relative_path}")
 
     return failures
+
+
+def _nul_paths(raw: bytes) -> tuple[str, ...]:
+    return tuple(
+        field.decode("utf-8", errors="strict")
+        for field in raw.split(b"\0")
+        if field
+    )
+
+
+def _validate_campaign_state(
+    campaign: Path,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+    *,
+    legacy_anchor: str = LEGACY_ANCHOR,
+) -> ValidationResult:
+    campaign = campaign.resolve()
+    if not campaign.is_dir():
+        return ValidationResult(
+            None, (f"campaign directory missing: {campaign}",)
+        )
+
+    failures: list[str] = []
+    try:
+        repo = GitRepo.discover(campaign)
+    except (OSError, ValueError) as error:
+        return ValidationResult(None, (f"Git worktree required: {error}",))
+
+    try:
+        campaign_relative = campaign.relative_to(repo.root).as_posix()
+    except ValueError:
+        return ValidationResult(
+            None, (f"campaign path is outside Git worktree: {campaign}",)
+        )
+
+    try:
+        if not repo.is_ancestor(legacy_anchor):
+            failures.append(
+                f"legacy anchor is not an ancestor of HEAD: {legacy_anchor}"
+            )
+    except GitCommandError:
+        failures.append(f"legacy anchor is missing or invalid: {legacy_anchor}")
+
+    try:
+        tracked = _nul_paths(
+            repo.bytes("ls-files", "-z", "--", campaign_relative)
+        )
+        untracked = _nul_paths(
+            repo.bytes(
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                campaign_relative,
+            )
+        )
+        scoped_status = repo.bytes(
+            "status", "--porcelain=v1", "-z", "--", campaign_relative
+        )
+    except (GitCommandError, UnicodeDecodeError) as error:
+        return ValidationResult(
+            None, tuple(failures + [f"unable to inspect campaign Git state: {error}"])
+        )
+
+    pending = bool(scoped_status or untracked)
+    state = CampaignState.S0 if phase is ValidationPhase.PRECOMMIT and pending else CampaignState.S2
+    byte_policy_safe = True
+    for relative_path in sorted(set(tracked) | set(untracked)):
+        try:
+            attributes = repo.attributes(relative_path)
+        except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+            failures.append(
+                f"{relative_path}: unable to read effective attributes: {error}"
+            )
+            continue
+        if attributes != {"text": "set", "eol": "lf"}:
+            failures.append(
+                f"{relative_path}: effective attributes must be text=set,eol=lf"
+            )
+        try:
+            body = repo.worktree_bytes(relative_path)
+        except (OSError, ValueError) as error:
+            failures.append(f"{relative_path}: unable to read worktree bytes: {error}")
+            byte_policy_safe = False
+            continue
+        if body.startswith(b"\xef\xbb\xbf"):
+            failures.append(f"{relative_path}: UTF-8 BOM is forbidden")
+        try:
+            body.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            failures.append(f"{relative_path}: strict UTF-8 is required")
+            byte_policy_safe = False
+        if b"\r" in body:
+            failures.append(f"{relative_path}: CR byte is forbidden")
+        if phase is ValidationPhase.FINAL and relative_path in tracked:
+            try:
+                expected = repo.blob("HEAD", relative_path)
+            except GitCommandError as error:
+                failures.append(
+                    f"{relative_path}: unable to read HEAD blob: {error}"
+                )
+            else:
+                if expected is None or body != expected:
+                    failures.append(f"{relative_path}: differs from HEAD blob")
+
+    if phase is ValidationPhase.FINAL:
+        for relative_path in sorted(untracked):
+            failures.append(f"untracked campaign file: {relative_path}")
+        if scoped_status:
+            failures.append("final campaign worktree and index must be clean")
+
+    try:
+        failures.extend(_validate_campaign_schema(campaign))
+    except UnicodeDecodeError as error:
+        if byte_policy_safe:
+            failures.append(f"campaign schema is not strict UTF-8: {error}")
+    except OSError as error:
+        failures.append(f"campaign schema file could not be read: {error}")
+    return ValidationResult(state, tuple(failures))
+
+
+def validate_campaign(
+    campaign: Path,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+    *,
+    legacy_anchor: str = LEGACY_ANCHOR,
+) -> list[str]:
+    return list(
+        _validate_campaign_state(
+            campaign, phase=phase, legacy_anchor=legacy_anchor
+        ).failures
+    )
 
 
 def main() -> int:

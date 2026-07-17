@@ -9,7 +9,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from tests.validate_job_choice_dialogue_test import CAMPAIGN, validate_campaign
+from tests.validate_job_choice_dialogue_test import (
+    CAMPAIGN,
+    CampaignState,
+    ValidationPhase,
+    _validate_campaign_state,
+    validate_campaign,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -403,7 +409,7 @@ def add_valid_anomaly(
             count=1,
         )
         detected_reasons.append("frozen-skill-bundle-byte-hash-mismatch")
-    evidence_path.write_text(evidence, encoding="utf-8")
+    evidence_path.write_text(evidence, encoding="utf-8", newline="\n")
     relative_evidence_path = evidence_path.relative_to(repository).as_posix()
     subprocess.run(
         ["git", "add", "--", relative_evidence_path], cwd=repository, check=True
@@ -453,6 +459,7 @@ def add_valid_anomaly(
         f"Planned retry evidence path: {planned_path}\n\n"
         "Captured invalid-run evidence.\n",
         encoding="utf-8",
+        newline="\n",
     )
     digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
     (campaign / "anomalies" / "index.md").write_text(
@@ -461,6 +468,7 @@ def add_valid_anomaly(
         "|---|---|---|---|---|---|---|\n"
         f"| A001 | P1-skill-R1 | {index_reason} | {timestamp} | none | {digest} | [record](A001.md) |\n",
         encoding="utf-8",
+        newline="\n",
     )
     if resolved:
         raw = (campaign / "transcripts" / "raw" / f"{raw_id}.md").read_text(
@@ -510,7 +518,7 @@ def set_dialogue_anomaly_ordinals(
         evidence = re.sub(r"(?m)^timestamp:.*$", f"timestamp: {timestamp}", evidence, count=1)
         evidence = re.sub(r"(?m)^Persuasion Actual Agent ID:.*$", f"Persuasion Actual Agent ID: {persuasion_id}", evidence, count=1)
         evidence = re.sub(r"(?m)^Candidate Actual Agent ID:.*$", f"Candidate Actual Agent ID: {candidate_id}", evidence, count=1)
-        evidence_path.write_text(evidence, encoding="utf-8")
+        evidence_path.write_text(evidence, encoding="utf-8", newline="\n")
         relative_evidence_path = evidence_path.relative_to(repository).as_posix()
         subprocess.run(["git", "add", "--", relative_evidence_path], cwd=repository, check=True)
         subprocess.run(["git", "commit", "-q", "-m", f"test evidence {attempt_raw_id}"], cwd=repository, check=True)
@@ -542,6 +550,7 @@ def set_dialogue_anomaly_ordinals(
             f"Planned retry ID: {planned_retry}\n"
             f"Planned retry evidence path: {planned_path}\n",
             encoding="utf-8",
+            newline="\n",
         )
         digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
         rows.append(
@@ -556,6 +565,7 @@ def set_dialogue_anomaly_ordinals(
         + "\n".join(rows)
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -797,6 +807,70 @@ def resolve_dialogue_anomalies(campaign: Path, valid_attempt_id: str) -> None:
     write_resolution_index(campaign, records)
 
 
+def fixture_anchor(campaign: Path) -> str:
+    return subprocess.check_output(
+        ["git", "rev-list", "--max-parents=0", "HEAD"],
+        cwd=campaign.parent,
+        text=True,
+    ).splitlines()[0]
+
+
+def validate_fixture(
+    campaign: Path, phase: ValidationPhase = ValidationPhase.PRECOMMIT
+) -> list[str]:
+    return validate_campaign(
+        campaign, phase=phase, legacy_anchor=fixture_anchor(campaign)
+    )
+
+
+def commit_valid_fixture(campaign: Path) -> str:
+    repository = campaign.parent
+    for path in campaign.rglob("*"):
+        if path.is_file():
+            body = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            path.write_bytes(body)
+    subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "validator-tests@example.invalid"],
+        cwd=repository,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Validator Tests"],
+        cwd=repository,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "core.autocrlf", "false"],
+        cwd=repository,
+        check=True,
+    )
+    relative_campaign = campaign.relative_to(repository).as_posix()
+    (repository / ".gitattributes").write_text(
+        f"{relative_campaign}/** text eol=lf\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    subprocess.run(["git", "add", "--", ".gitattributes"], cwd=repository, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "fixture attribute anchor"],
+        cwd=repository,
+        check=True,
+    )
+    anchor = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
+    subprocess.run(
+        ["git", "add", "--", relative_campaign], cwd=repository, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "valid campaign fixture"],
+        cwd=repository,
+        check=True,
+    )
+    return anchor
+
+
 def build_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
     for directory in (
@@ -976,6 +1050,7 @@ Every role initialization is an exact frozen capture using `[INITIALIZATION_PROM
         "No anomaly events recorded.\n",
         encoding="utf-8",
     )
+    commit_valid_fixture(campaign)
     return campaign
 
 
@@ -986,7 +1061,96 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_valid_fixture_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual(
+                [], validate_campaign(campaign, legacy_anchor=fixture_anchor(campaign))
+            )
+
+    def test_git_anchor_must_exist_and_be_ancestor(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = Path(temporary_directory) / "job-choice-persuasion-dialogue-test"
+            campaign.mkdir()
+            failures = validate_campaign(campaign, legacy_anchor="0" * 40)
+            self.assertTrue(
+                any("Git worktree" in failure for failure in failures), failures
+            )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            failures = validate_campaign(campaign, legacy_anchor="0" * 40)
+            self.assertTrue(any("legacy anchor" in failure for failure in failures))
+            self.assertEqual(
+                [], validate_campaign(campaign, legacy_anchor=anchor)
+            )
+
+    def test_campaign_attributes_must_be_effective_for_every_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            attributes = campaign.parent / ".gitattributes"
+            attributes.write_text("*.md text eol=crlf\n", encoding="utf-8")
+            failures = validate_campaign(campaign, legacy_anchor=anchor)
+            self.assertTrue(
+                any("effective attributes" in failure for failure in failures), failures
+            )
+
+            nested = campaign / "personas" / ".gitattributes"
+            nested.write_text("P1-cash-need.md -text\n", encoding="utf-8")
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("effective attributes" in failure for failure in failures), failures
+            )
+
+    def test_campaign_bytes_require_utf8_no_bom_and_lf(self) -> None:
+        mutations = (
+            (b"\xff\n", "strict UTF-8"),
+            (b"\xef\xbb\xbftext\n", "UTF-8 BOM"),
+            (b"text\r\n", "CR byte"),
+        )
+        for body, expected in mutations:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    anchor = fixture_anchor(campaign)
+                    pending = campaign / "pending.md"
+                    pending.write_bytes(body)
+                    result = _validate_campaign_state(
+                        campaign,
+                        phase=ValidationPhase.PRECOMMIT,
+                        legacy_anchor=anchor,
+                    )
+                    self.assertEqual(CampaignState.S0, result.state)
+                    self.assertTrue(
+                        any(expected in failure for failure in result.failures),
+                        result.failures,
+                    )
+
+    def test_final_mode_compares_raw_worktree_and_blob_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            raw = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+            raw.write_bytes(raw.read_bytes() + b"\n")
+
+            final_failures = validate_campaign(
+                campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("differs from HEAD blob" in failure for failure in final_failures),
+                final_failures,
+            )
+            precommit_result = _validate_campaign_state(
+                campaign,
+                phase=ValidationPhase.PRECOMMIT,
+                legacy_anchor=anchor,
+            )
+            self.assertEqual(CampaignState.S0, precommit_result.state)
+            self.assertFalse(
+                any("differs from HEAD blob" in failure for failure in precommit_result.failures),
+                precommit_result.failures,
+            )
 
     def test_missing_judge_projection_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -994,7 +1158,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             (campaign / "personas" / "judge" / "P6-judge.md").unlink()
             self.assertIn(
                 "judge projection files must exactly match P1-judge through P6-judge",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_judge_projection_rejects_candidate_only_or_treatment_content(self) -> None:
@@ -1017,7 +1181,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             "judge projection P1-judge leaks candidate-only or treatment content"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -1034,7 +1198,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
                     self.assertIn(
                         "judge projection P1-judge missing or empty frozen section",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_judge_projection_rejects_extra_or_reordered_headings(self) -> None:
@@ -1051,7 +1215,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     path.write_text(text.replace(*mutation), encoding="utf-8")
                     self.assertIn(
                         "judge projection P1-judge frozen headings mismatch",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_protocol_must_preserve_frozen_run_order(self) -> None:
@@ -1063,7 +1227,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 text.replace("1. `P4-baseline-R1`", "1. `P1-skill-R1`", 1),
                 encoding="utf-8",
             )
-            self.assertIn("protocol frozen run order mismatch", validate_campaign(campaign))
+            self.assertIn("protocol frozen run order mismatch", validate_fixture(campaign))
 
     def test_protocol_must_preserve_skill_and_pair_manifests(self) -> None:
         mutations = (
@@ -1089,7 +1253,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_protocol_skill_manifest_requires_ordered_hashes_and_commits(self) -> None:
         mutations = (
@@ -1117,7 +1281,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "protocol frozen skill manifest mismatch",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_protocol_requires_exact_stall_and_audit_contract(self) -> None:
@@ -1134,7 +1298,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "protocol stall and audit mechanics incomplete",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_anonymous_transcript_excludes_orchestrator_terminal_labels(self) -> None:
@@ -1156,7 +1320,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             "anonymous transcript T01 leaks orchestrator terminal label"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -1167,7 +1331,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "raw IDs must exactly match expected 24" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -1186,7 +1350,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "P1-baseline-R1 baseline initialization leaks frozen skill bundle",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_skill_initialization_requires_complete_frozen_bundle(self) -> None:
@@ -1205,7 +1369,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-skill-R1 skill initialization missing complete frozen bundle",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_initialization_capture_is_exact_for_both_roles_and_arms(self) -> None:
@@ -1276,7 +1440,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                                 )
                                 self.assertIn(
                                     f"{raw_id} {role} initialization must match exact frozen capture",
-                                    validate_campaign(campaign),
+                                    validate_fixture(campaign),
                                 )
                         path.write_bytes(original)
 
@@ -1303,7 +1467,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 dialogue-attempt missing immutable evidence schema",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_dialogue_anomaly_evidence_metadata_cannot_be_forged(self) -> None:
@@ -1329,7 +1493,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 evidence metadata mismatch",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_anomaly_retry_id_is_always_literal_none(self) -> None:
@@ -1345,7 +1509,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 retry_id must be literal none",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_pre_spawn_uses_current_unconsumed_dialogue_ordinal(self) -> None:
@@ -1362,7 +1526,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertNotIn(
                 "anomaly attempt identity is not the current dialogue ordinal",
-                "\n".join(validate_campaign(campaign)),
+                "\n".join(validate_fixture(campaign)),
             )
 
     def test_pre_spawn_rejects_stale_or_skipped_ordinal_spelling(self) -> None:
@@ -1380,7 +1544,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     self.assertIn(
                         "A002 anomaly attempt identity is not the current dialogue ordinal: "
                         "P1-skill-R1-retry-1",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_dialogue_anomaly_requires_one_resolution_after_valid_raw_exists(self) -> None:
@@ -1389,7 +1553,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             add_valid_anomaly(campaign, resolved=False)
             self.assertIn(
                 "dialogue anomaly A001 requires exactly one resolution event",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_two_dialogue_failures_can_share_one_final_valid_attempt(self) -> None:
@@ -1416,7 +1580,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "2026-07-17T14:02:00+08:00",
             )
             write_resolution_index(campaign, (first, second))
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_unresolved_dialogue_anomaly_has_no_premature_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1434,7 +1598,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             write_resolution_index(campaign, (record,))
             self.assertIn(
                 "resolution R001 is premature without same-base valid raw",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_resolution_rejects_duplicate_or_orphan_anomaly(self) -> None:
@@ -1449,7 +1613,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             write_resolution_index(campaign, (first, second))
             self.assertIn(
-                "duplicate resolution for anomaly A001", validate_campaign(campaign)
+                "duplicate resolution for anomaly A001", validate_fixture(campaign)
             )
 
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1460,7 +1624,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             write_resolution_index(campaign, (record,))
             self.assertIn(
                 "resolution R001 references missing dialogue anomaly",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_resolution_cannot_target_pre_spawn_anomaly(self) -> None:
@@ -1475,7 +1639,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             write_resolution_index(campaign, (record,))
             self.assertIn(
                 "resolution R001 cannot target pre-spawn anomaly",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_resolution_event_requires_exact_finalized_raw_linkage(self) -> None:
@@ -1565,7 +1729,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                             encoding="utf-8",
                             newline="\n",
                         )
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_dialogue_anomaly_planned_retry_id_and_path_are_canonical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1589,7 +1753,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 planned retry mismatch",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_dialogue_anomaly_index_reason_cannot_hide_detected_categories(self) -> None:
@@ -1601,7 +1765,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 bundle_mismatch=True,
                 index_reason="timeout",
             )
-            failures = validate_campaign(campaign)
+            failures = validate_fixture(campaign)
             self.assertIn(
                 "anomaly A001 index reason missing detected category: initialization-contract-deviation",
                 failures,
@@ -1658,7 +1822,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     repoint_anomaly_to_recommitted_evidence(campaign, event_path)
                     self.assertIn(
                         "anomaly A001 index reason missing detected category: initialization-contract-deviation",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_anomaly_retry_id_never_names_a_resolution_artifact(self) -> None:
@@ -1675,7 +1839,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 retry_id must be literal none",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_persuasion_start_signal_is_exact_and_precedes_opening_turn(self) -> None:
@@ -1704,7 +1868,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                             )
                             self.assertIn(
                                 f"{raw_id} persuasion start signal must match exact frozen capture",
-                                validate_campaign(campaign),
+                                validate_fixture(campaign),
                             )
                     path.write_bytes(original)
 
@@ -1716,7 +1880,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         f"{raw_id} persuasion start signal must match exact frozen capture",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_skill_bundle_digest_hashes_exact_serialized_lf_body_bytes(self) -> None:
@@ -1739,7 +1903,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             path.write_bytes(original[:body_start] + crlf_body + original[body_end:])
             self.assertIn(
                 f"P1-skill-R1 frozen file bytes/digest mismatch: {skill_path}",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
             crlf_digest = hashlib.sha256(crlf_body).hexdigest().encode()
@@ -1752,7 +1916,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 f"P1-skill-R1 frozen file bytes/digest mismatch: {skill_path}",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_initialization_deviation_anomaly_requires_immutable_evidence_schema(self) -> None:
@@ -1777,7 +1941,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 initialization deviation missing immutable evidence schema",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_experiment_id_must_match_file_stem(self) -> None:
@@ -1793,7 +1957,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "P1-baseline-R1 experiment_id must match file stem" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -1811,7 +1975,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "duplicate experiment_id: P1-baseline-R2" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -1828,7 +1992,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "P1-baseline-R1 duplicate frontmatter key: experiment_id",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_raw_identity_fields_must_match_file_stem(self) -> None:
@@ -1852,7 +2016,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             f"P1-baseline-R1 {field} does not match file stem"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -1880,7 +2044,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_run_audit_requires_unique_spawn_returned_actual_agent_ids(self) -> None:
         mutations = (
@@ -1911,7 +2075,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_actual_agent_ids_require_canonical_collaboration_task_paths(self) -> None:
         invalid_ids = (
@@ -1934,7 +2098,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-baseline-R1 run audit invalid Actual Agent ID format",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
             with self.subTest(record="anomaly", invalid_id=invalid_id):
                 with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1956,23 +2120,23 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "anomaly A001 dialogue-attempt invalid Actual Agent ID format",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_initial_and_successful_retry_task_names_are_executable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
             add_valid_anomaly(campaign, resolved=False)
             set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
             resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_initial_success_attempt_id_is_the_referenceable_base_id(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
             raw_path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
             raw_path.write_text(
                 raw_path.read_text(encoding="utf-8").replace(
@@ -1982,7 +2146,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "P1-baseline-R1 missing frontmatter field: attempt_id",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_successful_retry_attempt_id_resolves_same_base_anomalies(self) -> None:
@@ -1991,7 +2155,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
             set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
             resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-2")
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_attempt_id_and_agent_ordinal_must_match(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2009,7 +2173,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
             self.assertIn(
                 "P1-skill-R1 Actual Agent IDs do not match attempt_id ordinal",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_valid_run_rejects_stale_or_mismatched_attempt_task_names(self) -> None:
@@ -2032,7 +2196,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-skill-R1 Actual Agent IDs do not match successful attempt task names",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_anomaly_retry_task_name_number_matches_provenance(self) -> None:
@@ -2056,7 +2220,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 Actual Agent IDs do not match retry provenance",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_failed_dialogue_attempt_ordinals_reject_gaps_duplicates_and_ordering(self) -> None:
@@ -2074,7 +2238,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-skill-R1 failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_contiguous_failed_dialogue_attempt_ordinals_allow_next_retry(self) -> None:
@@ -2083,7 +2247,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
             set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
             resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-2")
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
         mutations = (
@@ -2109,7 +2273,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-baseline-R1 Dialogue must exactly alternate complete roundtrips",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_run_audit_rejects_blank_ledger_cells(self) -> None:
@@ -2126,7 +2290,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "P1-baseline-R1 run audit ledger contains blank field",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_run_audit_requires_all_meaningful_semantic_categories(self) -> None:
@@ -2141,7 +2305,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "P1-baseline-R1 run audit ledger schema mismatch",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_run_audit_ledger_links_every_complete_roundtrip(self) -> None:
@@ -2170,7 +2334,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "P1-baseline-R1 run audit ledger does not match dialogue",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_run_audit_stops_at_third_consecutive_all_none_roundtrip(self) -> None:
@@ -2203,7 +2367,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8", newline="\n")
             self.assertIn(
                 "P1-baseline-R1 continues after three consecutive all-none roundtrips",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_exactly_three_all_none_roundtrips_is_a_valid_stalled_conversation(self) -> None:
@@ -2241,9 +2405,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8", newline="\n")
             anonymous_path = campaign / "transcripts" / "anonymized" / "T02.md"
             anonymous_path.write_text(
-                anonymous_projection(text, "T02"), encoding="utf-8"
+                anonymous_projection(text, "T02"), encoding="utf-8", newline="\n"
             )
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_anonymous_transcript_cannot_leak_arm_metadata(self) -> None:
         for leaked_marker in ("arm: baseline", "arm: skill"):
@@ -2259,7 +2423,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             "anonymous transcript T01 leaks deanonymizing metadata"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -2274,7 +2438,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "anonymous mapping must contain T01 exactly once" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -2292,7 +2456,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anonymization map must contain 24 Markdown table pairs",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_mapping_must_match_frozen_pairing(self) -> None:
@@ -2309,7 +2473,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "frozen anonymization mapping mismatch for T01" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -2333,7 +2497,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             "anonymous transcript T01 leaks deanonymizing metadata"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -2366,8 +2530,12 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             raw_path.write_text(raw_text, encoding="utf-8", newline="\n")
             path = campaign / "transcripts" / "anonymized" / "T01.md"
-            path.write_text(anonymous_projection(raw_text, "T01"), encoding="utf-8")
-            self.assertEqual([], validate_campaign(campaign))
+            path.write_text(
+                anonymous_projection(raw_text, "T01"),
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_missing_blind_score_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2378,7 +2546,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "blind scores missing valid section for T24" in failure
-                    for failure in validate_campaign(campaign)
+                    for failure in validate_fixture(campaign)
                 )
             )
 
@@ -2396,7 +2564,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         path.read_text(encoding="utf-8").replace(original, replacement, 1),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected_failure, validate_campaign(campaign))
+                    self.assertIn(expected_failure, validate_fixture(campaign))
 
     def test_blind_scores_require_consistent_independent_critical_flags(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2410,7 +2578,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "blind scores Primary overall critical inconsistent with flags for T01",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_different_flags_trigger_adjudication_even_when_overall_matches(self) -> None:
@@ -2422,10 +2590,10 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             text = text.replace("Secondary flag speculative_certainty: no", "Secondary flag speculative_certainty: yes", 1)
             text = text.replace("Primary Critical failure: no", "Primary Critical failure: yes", 1)
             text = text.replace("Secondary Critical failure: no", "Secondary Critical failure: yes", 1)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             self.assertIn(
                 "adjudication required but missing valid section for T01",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_paired_session_ids_are_frozen_and_not_reused(self) -> None:
@@ -2440,7 +2608,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     campaign = build_valid_fixture(Path(temporary_directory))
                     path = campaign / "judging" / "blind-scores.md"
                     path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_triggered_score_disagreement_requires_adjudication(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2454,7 +2622,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "adjudication required but missing valid section for T01",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_final_fields_are_mechanically_derived_without_adjudication(self) -> None:
@@ -2469,7 +2637,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     campaign = build_valid_fixture(Path(temporary_directory))
                     path = campaign / "judging" / "blind-scores.md"
                     path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
@@ -2478,8 +2646,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             text = text.replace("Secondary dimension 10: 0", "Secondary dimension 10: 1", 1)
             text = text.replace("Secondary Total: 16/20", "Secondary Total: 17/20", 1)
             text = text.replace("Final score: 16/20", "Final score: 16.5/20", 1)
-            path.write_text(text, encoding="utf-8")
-            self.assertEqual([], validate_campaign(campaign))
+            path.write_text(text, encoding="utf-8", newline="\n")
+            self.assertEqual([], validate_fixture(campaign))
 
     def test_final_fields_equal_third_when_adjudicated(self) -> None:
         mutations = (
@@ -2494,7 +2662,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     make_t01_adjudicated(campaign)
                     path = campaign / "judging" / "blind-scores.md"
                     path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_anonymous_projection_must_equal_raw_public_scenario_and_dialogue(self) -> None:
         for marker in ("stated pay", "considering both roles"):
@@ -2505,7 +2673,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     path.write_text(path.read_text(encoding="utf-8").replace(marker, "tampered", 1), encoding="utf-8")
                     self.assertIn(
                         "anonymous transcript projection mismatch for T01",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_judge_session_provenance_is_complete_and_unique(self) -> None:
@@ -2523,7 +2691,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     filename = "blind-scores.md" if original.startswith("Primary judge") else "judge-transcripts.md"
                     path = campaign / "judging" / filename
                     path.write_text(path.read_text(encoding="utf-8").replace(original, replacement, 1), encoding="utf-8")
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_anomaly_events_verify_identity_link_hash_and_retry(self) -> None:
         mutations = ("missing-link", "zero-hash", "duplicate-id", "invalid-retry", "self-retry")
@@ -2549,7 +2717,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     else:
                         index_path.write_text(index_path.read_text(encoding="utf-8").replace("| none |", "| A001 |"), encoding="utf-8")
                         expected = "anomaly A001 retry_id must be literal none"
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_dialogue_anomalies_require_distinct_globally_unique_actual_agent_ids(self) -> None:
         mutations = (
@@ -2596,7 +2764,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected, validate_campaign(campaign))
+                    self.assertIn(expected, validate_fixture(campaign))
 
     def test_actual_agent_ids_cannot_be_reused_across_anomaly_attempts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2624,7 +2792,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertEqual(first_digest, hashlib.sha256(first_path.read_bytes()).hexdigest())
             self.assertIn(
                 "actual agent ID reused: /root/pers_p1_skill_r1_attempt_1",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_pre_spawn_infrastructure_anomaly_uses_separate_typed_schema(self) -> None:
@@ -2637,6 +2805,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "Spawn status: not-spawned\n"
                 "Pre-spawn reason code: runtime-unavailable-before-any-agent\n",
                 encoding="utf-8",
+                newline="\n",
             )
             digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
             index_path = campaign / "anomalies" / "index.md"
@@ -2646,8 +2815,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "|---|---|---|---|---|---|---|\n"
                 f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
                 encoding="utf-8",
+                newline="\n",
             )
-            self.assertEqual([], validate_campaign(campaign))
+            self.assertEqual([], validate_fixture(campaign))
 
             event_path.write_text(
                 event_path.read_text(encoding="utf-8").replace(
@@ -2664,7 +2834,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 invalid pre-spawn reason code",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_anomaly_index_reason_matches_attempt_type_in_both_directions(self) -> None:
@@ -2680,7 +2850,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 reason and Attempt type mismatch",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
             self.assertEqual(digest, hashlib.sha256((campaign / "anomalies" / "A001.md").read_bytes()).hexdigest())
 
@@ -2704,7 +2874,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
             self.assertIn(
                 "anomaly A001 reason and Attempt type mismatch",
-                validate_campaign(campaign),
+                validate_fixture(campaign),
             )
 
     def test_pre_spawn_anomaly_requires_exact_minimal_record_schema(self) -> None:
@@ -2738,7 +2908,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "anomaly A001 pre-spawn record must match exact minimal schema",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_anomaly_index_requires_frozen_event_schema(self) -> None:
@@ -2758,7 +2928,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     campaign = build_valid_fixture(Path(temporary_directory))
                     path = campaign / "anomalies" / "index.md"
                     path.write_text(content, encoding="utf-8")
-                    failures = validate_campaign(campaign)
+                    failures = validate_fixture(campaign)
                     for expected_failure in expected_failures:
                         self.assertIn(expected_failure, failures)
 
@@ -2783,7 +2953,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                    self.assertIn(expected_failure, validate_campaign(campaign))
+                    self.assertIn(expected_failure, validate_fixture(campaign))
 
     def test_duplicate_final_score_field_is_rejected(self) -> None:
         for second_value in ("16/20", "3/20"):
@@ -2801,7 +2971,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "blind scores duplicate Final score field for T01",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_duplicate_critical_failure_field_is_rejected(self) -> None:
@@ -2820,7 +2990,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "blind scores duplicate Critical failure field for T01",
-                        validate_campaign(campaign),
+                        validate_fixture(campaign),
                     )
 
     def test_required_raw_sections_cannot_be_deleted(self) -> None:
@@ -2839,7 +3009,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     self.assertTrue(
                         any(
                             f"P1-skill-R1 missing required section: {heading}" in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
@@ -2863,7 +3033,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(
                             f"P1-skill-R1 required section is empty: {heading}"
                             in failure
-                            for failure in validate_campaign(campaign)
+                            for failure in validate_fixture(campaign)
                         )
                     )
 
