@@ -95,6 +95,12 @@ LEDGER_FIELDS = (
     "countercase_response",
     "action_or_decision_signal",
 )
+PRE_SPAWN_REASON_CODES = {
+    "runtime-unavailable-before-any-agent",
+    "spawn-service-unavailable-before-any-agent",
+    "workspace-setup-failed-before-any-agent",
+}
+ACTUAL_AGENT_ID_SENTINELS = {"n/a", "none", "not-spawned", "unknown"}
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -252,6 +258,9 @@ def validate_campaign(campaign: Path) -> list[str]:
         "uncertain boundary is an anomaly requiring manual review",
         "campaign labels `PA-<raw_id>` and `CA-<raw_id>`",
         "Actual Agent ID exactly as returned by spawn",
+        "`Attempt type: dialogue-attempt`",
+        "pre-spawn-infrastructure",
+        "Spawn status: not-spawned",
         "message SHA-256 linkage",
         "CRLF and CR to LF",
         "remove only trailing blank separator lines",
@@ -408,6 +417,11 @@ def validate_campaign(campaign: Path) -> list[str]:
             actual_agent_ids.extend(
                 (persuasion_actual_ids[0], candidate_actual_ids[0])
             )
+            if any(
+                agent_id.casefold() in ACTUAL_AGENT_ID_SENTINELS
+                for agent_id in (persuasion_actual_ids[0], candidate_actual_ids[0])
+            ):
+                failures.append(f"{raw_id} run audit contains Actual Agent ID sentinel")
             if (
                 persuasion_actual_ids[0] == candidate_actual_ids[0]
             ):
@@ -566,10 +580,6 @@ def validate_campaign(campaign: Path) -> list[str]:
     for experiment_id, count in sorted(Counter(experiment_ids).items()):
         if count > 1:
             failures.append(f"duplicate experiment_id: {experiment_id}")
-    for agent_id, count in sorted(Counter(actual_agent_ids).items()):
-        if count > 1:
-            failures.append(f"actual agent ID reused: {agent_id}")
-
     expected_anonymous = {f"T{number:02d}" for number in range(1, 25)}
     anonymous_directory = campaign / "transcripts" / "anonymized"
     anonymous_paths = (
@@ -1060,7 +1070,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     anomaly_ids = set(anomaly_id_counts)
     raw_event_ids = {fields[1] for fields in event_rows}
     campaign_root = campaign.resolve()
-    for anomaly_id, raw_id, _, _, retry_id, expected_hash, link in event_rows:
+    for anomaly_id, raw_id, reason, _, retry_id, expected_hash, link in event_rows:
         if retry_id == anomaly_id:
             failures.append(
                 f"anomaly {anomaly_id} cannot self-reference retry_id"
@@ -1081,6 +1091,65 @@ def validate_campaign(campaign: Path) -> list[str]:
         actual_hash = hashlib.sha256(target.read_bytes()).hexdigest()
         if actual_hash != expected_hash:
             failures.append(f"anomaly {anomaly_id} hash mismatch")
+
+        anomaly_record = target.read_text(encoding="utf-8")
+        attempt_types = re.findall(
+            r"(?m)^Attempt type:\s*(\S.*?)\s*$", anomaly_record
+        )
+        if len(attempt_types) != 1 or attempt_types[0] not in {
+            "dialogue-attempt",
+            "pre-spawn-infrastructure",
+        }:
+            failures.append(f"anomaly {anomaly_id} invalid Attempt type")
+            continue
+        persuasion_ids = re.findall(
+            r"(?m)^Persuasion Actual Agent ID:\s*(\S.*?)\s*$",
+            anomaly_record,
+        )
+        candidate_ids = re.findall(
+            r"(?m)^Candidate Actual Agent ID:\s*(\S.*?)\s*$",
+            anomaly_record,
+        )
+        if attempt_types[0] == "dialogue-attempt":
+            if len(persuasion_ids) != 1 or len(candidate_ids) != 1:
+                failures.append(
+                    f"anomaly {anomaly_id} dialogue-attempt missing Actual Agent IDs"
+                )
+                continue
+            actual_agent_ids.extend((persuasion_ids[0], candidate_ids[0]))
+            if any(
+                agent_id.casefold() in ACTUAL_AGENT_ID_SENTINELS
+                for agent_id in (persuasion_ids[0], candidate_ids[0])
+            ):
+                failures.append(
+                    f"anomaly {anomaly_id} dialogue-attempt contains Actual Agent ID sentinel"
+                )
+            if persuasion_ids[0] == candidate_ids[0]:
+                failures.append(
+                    f"anomaly {anomaly_id} actual persuasion and candidate agent IDs must differ"
+                )
+        else:
+            spawn_statuses = re.findall(
+                r"(?m)^Spawn status:\s*(\S.*?)\s*$", anomaly_record
+            )
+            reason_codes = re.findall(
+                r"(?m)^Pre-spawn reason code:\s*(\S.*?)\s*$", anomaly_record
+            )
+            if (
+                spawn_statuses != ["not-spawned"]
+                or persuasion_ids
+                or candidate_ids
+                or reason != "pre-spawn-infrastructure"
+            ):
+                failures.append(
+                    f"anomaly {anomaly_id} invalid pre-spawn infrastructure schema"
+                )
+            if len(reason_codes) != 1 or reason_codes[0] not in PRE_SPAWN_REASON_CODES:
+                failures.append(f"anomaly {anomaly_id} invalid pre-spawn reason code")
+
+    for agent_id, count in sorted(Counter(actual_agent_ids).items()):
+        if count > 1:
+            failures.append(f"actual agent ID reused: {agent_id}")
 
     for relative_path in (
         "protocol.md",
