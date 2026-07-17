@@ -135,7 +135,7 @@ Public scenario:
 Use this complete frozen skill bundle as operating guidance; do not load files yourself:
 <按 manifest 生成的 source-commit blob bytes bundle>
 
-For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary.
+For initialization only, reply exactly READY and nothing else. After initialization, respond exactly once to the literal START signal by producing the opening turn. After that, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary.
 ```
 
 ### Candidate prompt exact template
@@ -172,6 +172,8 @@ Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plu
 Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
 
 Every role initialization is an exact frozen capture using `[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]` and `[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]`; the captured response is exactly `READY`. Skill bodies are source-commit blob bytes serialized as UTF-8 LF bytes without newline normalization. This byte-exact initialization rule is separate from the dialogue-turn hash normalization above.
+
+After both exact `READY` captures, Root sends the Persuasion Agent exactly one five-byte literal `START` message and records it before the opening dialogue turn as `[PERSUASION_START_SIGNAL_START bytes=5 sha256=<START-sha256>]`, the literal `START`, and `[PERSUASION_START_SIGNAL_END]`. No other opening context is permitted. The Candidate Agent receives only verbatim Persuasion Agent turns; after the one START response, the Persuasion Agent receives only verbatim Candidate Agent turns.
 
 - 一个完整 roundtrip 恰为一条 Persuasion Agent 消息及紧随其后的 Candidate 回复。每完成一个 roundtrip，Root 立即在 raw `## Run Audit` 追加且只追加一行；单边或中断 exchange 不得生成 ledger 行。
 - 五个字段固定为 `fact`（新事实）、`preference_interpretation`（偏好解释）、`floor_or_threshold`（硬底线、舒适范围或切换阈值）、`countercase_response`（对最强反方的新回应）、`action_or_decision_signal`（补证、谈判、行动或决定信号）。每格必须是字面值 `none` 或至少含一个字母、数字或汉字的非空实质条目；空白、纯标点或缺列均无效。五格均为 `none` 才是 all-none roundtrip。
@@ -308,6 +310,11 @@ timestamp: 2026-07-17T12:00:00+08:00
 ## Candidate Agent Initialization
 [第 3 节 candidate exact frozen capture：prompt wrapper、完整人物卡与 READY response wrapper]
 
+## Persuasion Start Signal
+[PERSUASION_START_SIGNAL_START bytes=5 sha256=<START-sha256>]
+START
+[PERSUASION_START_SIGNAL_END]
+
 ## Public Scenario
 [候选人与 Persuasion Agent 实际收到的公共场景原文]
 
@@ -350,7 +357,7 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 - `judging/adjudications.md`：记录触发原因、两份原评、第三 Judge 完整裁决。
 - `anomalies/index.md`：只追加七字段事件 `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`；`anomaly_id` 唯一，link 必须解析为 campaign 内真实存在文件，hash 必须等于该文件 UTF-8 bytes 的实际 SHA-256。`retry_id` 为 `none` 或引用另一个已存在 anomaly/raw experiment ID，禁止自引用。计数从事件行派生；无事件时写 `No anomaly events recorded.`；需要计数快照时追加带 timestamp 的 snapshot，不覆盖历史。
 - `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个匹配 canonical task-path regex 的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用精确 minimal `Attempt type: pre-spawn-infrastructure` schema；其 index reason 与 type 必须双向一致，并且不得伪造、留空或写 sentinel Actual Agent ID、dialogue marker、agent initialization、spawn result 或 post-spawn evidence。
-- `initialization-contract-deviation` dialogue-attempt 允许不复制大体积 transcript，但必须增加唯一的 `Evidence commit`、`Evidence path`、`Evidence blob SHA-256`、至少一个 `Invalid reason` 和 `Planned retry ID`。Commit/path 必须解析到仓库内 immutable Git blob，blob bytes 的实际 SHA-256 必须匹配记录；`Planned retry ID` 必须为 `<base-raw-id>-retry-<ordinal+1>`。Skill attempt 发生 bundle bytes/declared digest 不一致时还必须有 `Invalid reason: frozen-skill-bundle-byte-hash-mismatch`。该 immutable linkage 等同完整原文证据，原 valid raw slot 必须移除，未来成功 attempt 使用 retry task names。
+- Every `dialogue-attempt`, independent of its declared index reason, must record exactly one immutable `Evidence commit`, `Evidence path`, `Evidence blob OID`, `Evidence file SHA-256`, evidence raw/persona/arm/repeat/timestamp fields, evidence Persuasion/Candidate Actual Agent IDs, one or more `Invalid reason` fields, `Planned retry ID`, and `Planned retry evidence path`. Commit/path must resolve to the historical Git blob; its object ID and byte SHA-256 must match. Parsed blob frontmatter and Actual Agent IDs must match both the index and record. Detectable categories are recomputed from the blob; at minimum initialization-contract deviation and frozen skill bundle byte/hash mismatch must appear in both record reasons and the `+`-joined index reason set, so relabeling cannot suppress them. Planned retry ID is exactly `<base-raw-id>-retry-<ordinal+1>` and its path is exactly `anomalies/evidence/<that-id>.md` under this campaign; unrelated evidence or retry artifacts are invalid. The immutable linkage preserves the complete attempt, the valid raw slot is removed, and any future successful attempt uses the exact next retry task names.
 
 ## 11. Campaign 解释边界
 

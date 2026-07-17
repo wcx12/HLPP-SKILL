@@ -202,7 +202,7 @@ def _persuasion_prompt_bytes(public_scenario: str, arm: str) -> bytes:
             + _frozen_bundle_bytes().decode("utf-8")
         )
     parts.append(
-        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond exactly once to the literal START signal by producing the opening turn. After that, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
     )
     return "\n\n".join(parts).encode("utf-8")
 
@@ -233,6 +233,18 @@ def _initialization_capture_bytes(role: str, prompt: bytes) -> bytes:
         ).encode("utf-8")
         + response
         + f"\n[INITIALIZATION_RESPONSE_END role={role}]".encode("utf-8")
+    )
+
+
+def _persuasion_start_signal_capture_bytes() -> bytes:
+    signal = b"START"
+    return (
+        (
+            f"[PERSUASION_START_SIGNAL_START bytes={len(signal)} "
+            f"sha256={hashlib.sha256(signal).hexdigest()}]\n"
+        ).encode("utf-8")
+        + signal
+        + b"\n[PERSUASION_START_SIGNAL_END]"
     )
 
 
@@ -286,6 +298,104 @@ def _captured_bundle_has_byte_hash_mismatch(serialized: bytes) -> bool:
         if match is None or hashlib.sha256(match.group(2)).hexdigest().encode() != match.group(1):
             return True
     return False
+
+
+def _captured_initialization_has_contract_deviation(serialized: bytes) -> bool:
+    for role, start_heading, end_heading in (
+        (
+            "persuasion",
+            "## Persuasion Agent Initialization",
+            "## Candidate Agent Initialization",
+        ),
+        (
+            "candidate",
+            "## Candidate Agent Initialization",
+            "## Persuasion Start Signal",
+        ),
+    ):
+        capture = _between_sections_bytes(serialized, start_heading, end_heading)
+        if capture is None:
+            return True
+        match = re.fullmatch(
+            rb"\n\[INITIALIZATION_PROMPT_START role="
+            + role.encode("ascii")
+            + rb" bytes=(\d+) sha256=([0-9a-f]{64})\]\n"
+            + rb"(.*?)\n\[INITIALIZATION_PROMPT_END role="
+            + role.encode("ascii")
+            + rb"\]\n\[INITIALIZATION_RESPONSE_START role="
+            + role.encode("ascii")
+            + rb" bytes=5 sha256=([0-9a-f]{64})\]\nREADY\n"
+            + rb"\[INITIALIZATION_RESPONSE_END role="
+            + role.encode("ascii")
+            + rb"\]\n\n",
+            capture,
+            re.S,
+        )
+        if match is None:
+            return True
+        prompt = match.group(3)
+        if int(match.group(1)) != len(prompt):
+            return True
+        if hashlib.sha256(prompt).hexdigest().encode() != match.group(2):
+            return True
+        if hashlib.sha256(b"READY").hexdigest().encode() != match.group(4):
+            return True
+        required_terminal_instruction = (
+            b"For initialization only, reply exactly READY and nothing else. "
+            + (
+                b"After initialization, respond exactly once to the literal START signal by producing the opening turn. "
+                b"After that, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
+                if role == "persuasion"
+                else b"After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary."
+            )
+        )
+        if prompt.count(required_terminal_instruction) != 1:
+            return True
+    start_signal = _between_sections_bytes(
+        serialized, "## Persuasion Start Signal", "## Public Scenario"
+    )
+    return start_signal != (
+        b"\n" + _persuasion_start_signal_capture_bytes() + b"\n\n"
+    )
+
+
+def _git_evidence(campaign: Path, commit: str, path: str) -> tuple[bytes, str] | None:
+    try:
+        repository = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=campaign,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        blob = subprocess.check_output(
+            ["git", "show", f"{commit}:{path}"],
+            cwd=repository,
+            stderr=subprocess.DEVNULL,
+        )
+        blob_oid = subprocess.check_output(
+            ["git", "rev-parse", f"{commit}:{path}"],
+            cwd=repository,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return blob, blob_oid
+
+
+def _git_relative_campaign_path(campaign: Path) -> str | None:
+    try:
+        repository = Path(
+            subprocess.check_output(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=campaign,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+        ).resolve()
+        return campaign.resolve().relative_to(repository).as_posix()
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
 
 
 def _normalize_turn_for_hash(turn: str) -> str:
@@ -467,6 +577,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     required_sections = (
         "## Persuasion Agent Initialization",
         "## Candidate Agent Initialization",
+        "## Persuasion Start Signal",
         "## Public Scenario",
         "## Dialogue",
         "## Run Audit",
@@ -517,6 +628,11 @@ def validate_campaign(campaign: Path) -> list[str]:
         candidate_initialization = _between_sections_bytes(
             serialized_raw,
             "## Candidate Agent Initialization",
+            "## Persuasion Start Signal",
+        )
+        persuasion_start_signal = _between_sections_bytes(
+            serialized_raw,
+            "## Persuasion Start Signal",
             "## Public Scenario",
         )
         persona_path = next(personas_directory.glob(f"{persona_id}-*.md"), None)
@@ -538,6 +654,9 @@ def validate_campaign(campaign: Path) -> list[str]:
             )
             + b"\n\n"
         )
+        expected_start_signal = (
+            b"\n" + _persuasion_start_signal_capture_bytes() + b"\n\n"
+        )
         if persuasion_initialization != expected_persuasion:
             failures.append(
                 f"{raw_id} persuasion initialization must match exact frozen capture"
@@ -545,6 +664,10 @@ def validate_campaign(campaign: Path) -> list[str]:
         if candidate_initialization != expected_candidate:
             failures.append(
                 f"{raw_id} candidate initialization must match exact frozen capture"
+            )
+        if persuasion_start_signal != expected_start_signal:
+            failures.append(
+                f"{raw_id} persuasion start signal must match exact frozen capture"
             )
 
         complete_bundle = False
@@ -1257,7 +1380,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     raw_event_ids = {fields[1] for fields in event_rows}
     failed_attempt_ordinals: dict[str, list[int]] = {}
     campaign_root = campaign.resolve()
-    for anomaly_id, raw_id, reason, _, retry_id, expected_hash, link in event_rows:
+    for anomaly_id, raw_id, reason, event_timestamp, retry_id, expected_hash, link in event_rows:
         attempt_identity = _attempt_identity(raw_id)
         assert attempt_identity is not None
         base_raw_id, attempt_ordinal = attempt_identity
@@ -1311,92 +1434,155 @@ def validate_campaign(campaign: Path) -> list[str]:
                 failures.append(
                     f"anomaly {anomaly_id} dialogue-attempt missing Actual Agent IDs"
                 )
-                continue
-            actual_agent_ids.extend((persuasion_ids[0], candidate_ids[0]))
-            if any(
-                ACTUAL_AGENT_ID_PATTERN.fullmatch(agent_id) is None
-                for agent_id in (persuasion_ids[0], candidate_ids[0])
-            ):
+            else:
+                actual_agent_ids.extend((persuasion_ids[0], candidate_ids[0]))
+                if any(
+                    ACTUAL_AGENT_ID_PATTERN.fullmatch(agent_id) is None
+                    for agent_id in (persuasion_ids[0], candidate_ids[0])
+                ):
+                    failures.append(
+                        f"anomaly {anomaly_id} dialogue-attempt invalid Actual Agent ID format"
+                    )
+                expected_persuasion_task = _expected_attempt_task_name(
+                    "pers", base_raw_id, attempt_ordinal
+                )
+                expected_candidate_task = _expected_attempt_task_name(
+                    "cand", base_raw_id, attempt_ordinal
+                )
+                if (
+                    persuasion_ids[0].rsplit("/", 1)[-1] != expected_persuasion_task
+                    or candidate_ids[0].rsplit("/", 1)[-1] != expected_candidate_task
+                ):
+                    failures.append(
+                        f"anomaly {anomaly_id} Actual Agent IDs do not match retry provenance"
+                    )
+                if persuasion_ids[0] == candidate_ids[0]:
+                    failures.append(
+                        f"anomaly {anomaly_id} actual persuasion and candidate agent IDs must differ"
+                    )
+
+            def values(label: str, pattern: str = r"\S+") -> list[str]:
+                return re.findall(
+                    rf"(?m)^{re.escape(label)}:\s*({pattern})\s*$", anomaly_record
+                )
+
+            evidence_commits = values("Evidence commit", r"[0-9a-f]{40}")
+            evidence_paths = values("Evidence path")
+            evidence_blob_oids = values("Evidence blob OID", r"[0-9a-f]{40,64}")
+            evidence_hashes = values("Evidence file SHA-256", r"[0-9a-f]{64}")
+            evidence_raw_ids = values("Evidence raw ID")
+            evidence_personas = values("Evidence persona ID")
+            evidence_arms = values("Evidence arm")
+            evidence_repeats = values("Evidence repeat")
+            evidence_timestamps = values("Evidence timestamp")
+            evidence_persuasion_ids = values("Evidence Persuasion Actual Agent ID", r"\S.*?")
+            evidence_candidate_ids = values("Evidence Candidate Actual Agent ID", r"\S.*?")
+            invalid_reasons = values("Invalid reason", r"\S.*?")
+            planned_retries = values("Planned retry ID")
+            planned_paths = values("Planned retry evidence path")
+            schema_valid = all(
+                len(field) == 1
+                for field in (
+                    evidence_commits,
+                    evidence_paths,
+                    evidence_blob_oids,
+                    evidence_hashes,
+                    evidence_raw_ids,
+                    evidence_personas,
+                    evidence_arms,
+                    evidence_repeats,
+                    evidence_timestamps,
+                    evidence_persuasion_ids,
+                    evidence_candidate_ids,
+                    planned_retries,
+                    planned_paths,
+                )
+            ) and bool(invalid_reasons)
+            evidence_blob: bytes | None = None
+            if schema_valid:
+                immutable = _git_evidence(
+                    campaign, evidence_commits[0], evidence_paths[0]
+                )
+                if immutable is None:
+                    schema_valid = False
+                else:
+                    evidence_blob, actual_blob_oid = immutable
+                    schema_valid = (
+                        actual_blob_oid == evidence_blob_oids[0]
+                        and hashlib.sha256(evidence_blob).hexdigest()
+                        == evidence_hashes[0]
+                    )
+            if not schema_valid:
                 failures.append(
-                    f"anomaly {anomaly_id} dialogue-attempt invalid Actual Agent ID format"
+                    f"anomaly {anomaly_id} dialogue-attempt missing immutable evidence schema"
                 )
-            expected_persuasion_task = _expected_attempt_task_name(
-                "pers", base_raw_id, attempt_ordinal
-            )
-            expected_candidate_task = _expected_attempt_task_name(
-                "cand", base_raw_id, attempt_ordinal
-            )
-            if (
-                persuasion_ids[0].rsplit("/", 1)[-1] != expected_persuasion_task
-                or candidate_ids[0].rsplit("/", 1)[-1] != expected_candidate_task
-            ):
-                failures.append(
-                    f"anomaly {anomaly_id} Actual Agent IDs do not match retry provenance"
-                )
-            if persuasion_ids[0] == candidate_ids[0]:
-                failures.append(
-                    f"anomaly {anomaly_id} actual persuasion and candidate agent IDs must differ"
-                )
-            if reason == "initialization-contract-deviation":
-                evidence_commits = re.findall(
-                    r"(?m)^Evidence commit:\s*([0-9a-f]{40})\s*$",
-                    anomaly_record,
-                )
-                evidence_paths = re.findall(
-                    r"(?m)^Evidence path:\s*(\S+)\s*$", anomaly_record
-                )
-                evidence_hashes = re.findall(
-                    r"(?m)^Evidence blob SHA-256:\s*([0-9a-f]{64})\s*$",
-                    anomaly_record,
-                )
-                invalid_reasons = re.findall(
-                    r"(?m)^Invalid reason:\s*(\S.*?)\s*$", anomaly_record
-                )
-                planned_retries = re.findall(
-                    r"(?m)^Planned retry ID:\s*(\S+)\s*$", anomaly_record
-                )
-                expected_evidence_path = (
-                    "evals/job-choice-persuasion-dialogue-test/transcripts/raw/"
-                    f"{base_raw_id}.md"
-                )
-                expected_planned_retry = (
-                    f"{base_raw_id}-retry-{attempt_ordinal + 1}"
-                )
-                schema_valid = (
-                    len(evidence_commits) == 1
-                    and evidence_paths == [expected_evidence_path]
-                    and len(evidence_hashes) == 1
-                    and len(invalid_reasons) >= 1
-                    and "initialization-contract-deviation" in invalid_reasons
-                    and planned_retries == [expected_planned_retry]
-                )
-                evidence_blob: bytes | None = None
-                if schema_valid:
-                    try:
-                        evidence_blob = _git_blob_bytes(
-                            evidence_commits[0], evidence_paths[0]
-                        )
-                    except subprocess.CalledProcessError:
-                        schema_valid = False
-                    else:
-                        schema_valid = (
-                            hashlib.sha256(evidence_blob).hexdigest()
-                            == evidence_hashes[0]
-                        )
-                if not schema_valid:
+                if "initialization-contract-deviation" in reason.split("+"):
                     failures.append(
                         f"anomaly {anomaly_id} initialization deviation missing immutable evidence schema"
                     )
-                elif (
-                    "-skill-" in base_raw_id
-                    and evidence_blob is not None
-                    and _captured_bundle_has_byte_hash_mismatch(evidence_blob)
-                    and "frozen-skill-bundle-byte-hash-mismatch"
-                    not in invalid_reasons
+            else:
+                assert evidence_blob is not None
+                evidence_text = evidence_blob.decode("utf-8")
+                evidence_frontmatter = parse_frontmatter(evidence_text)
+                blob_persuasion_ids = re.findall(
+                    r"(?m)^Persuasion Actual Agent ID:\s*(\S.*?)\s*$",
+                    evidence_text,
+                )
+                blob_candidate_ids = re.findall(
+                    r"(?m)^Candidate Actual Agent ID:\s*(\S.*?)\s*$",
+                    evidence_text,
+                )
+                persona_id, arm, repeat = base_raw_id.split("-")
+                metadata_valid = (
+                    evidence_raw_ids == [raw_id]
+                    and evidence_personas == [persona_id]
+                    and evidence_arms == [arm]
+                    and evidence_repeats == [repeat]
+                    and evidence_timestamps == [event_timestamp]
+                    and evidence_frontmatter.get("experiment_id") == raw_id
+                    and evidence_frontmatter.get("persona_id") == persona_id
+                    and evidence_frontmatter.get("arm") == arm
+                    and evidence_frontmatter.get("repeat") == repeat
+                    and evidence_frontmatter.get("timestamp") == event_timestamp
+                    and len(blob_persuasion_ids) == 1
+                    and len(blob_candidate_ids) == 1
+                    and evidence_persuasion_ids == blob_persuasion_ids
+                    and evidence_candidate_ids == blob_candidate_ids
+                    and persuasion_ids == blob_persuasion_ids
+                    and candidate_ids == blob_candidate_ids
+                )
+                if not metadata_valid:
+                    failures.append(f"anomaly {anomaly_id} evidence metadata mismatch")
+
+                expected_planned_retry = f"{base_raw_id}-retry-{attempt_ordinal + 1}"
+                campaign_git_path = _git_relative_campaign_path(campaign)
+                expected_planned_path = (
+                    f"{campaign_git_path}/anomalies/evidence/{expected_planned_retry}.md"
+                    if campaign_git_path is not None
+                    else None
+                )
+                if (
+                    planned_retries != [expected_planned_retry]
+                    or planned_paths != [expected_planned_path]
                 ):
-                    failures.append(
-                        f"anomaly {anomaly_id} missing frozen skill bundle mismatch reason"
-                    )
+                    failures.append(f"anomaly {anomaly_id} planned retry mismatch")
+
+                detected_categories: set[str] = set()
+                if _captured_initialization_has_contract_deviation(evidence_blob):
+                    detected_categories.add("initialization-contract-deviation")
+                if arm == "skill" and _captured_bundle_has_byte_hash_mismatch(evidence_blob):
+                    detected_categories.add("frozen-skill-bundle-byte-hash-mismatch")
+                index_reasons = set(reason.split("+"))
+                record_reasons = set(invalid_reasons)
+                for category in sorted(detected_categories):
+                    if category not in record_reasons:
+                        failures.append(
+                            f"anomaly {anomaly_id} record reason missing detected category: {category}"
+                        )
+                    if category not in index_reasons:
+                        failures.append(
+                            f"anomaly {anomaly_id} index reason missing detected category: {category}"
+                        )
         else:
             reason_codes = re.findall(
                 r"(?m)^Pre-spawn reason code:\s*(\S.*?)\s*$", anomaly_record

@@ -6,7 +6,7 @@
 
 | anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |
 |---|---|---|---|---|---|---|
-| A001 | P4-baseline-R1 | initialization-contract-deviation | 2026-07-17T18:05:13+08:00 | none | 027df97975d226151525fd38848ee02e7ca029fc79b32decef7347a615bba484 | [record](A001.md) |
-| A002 | P1-skill-R1 | initialization-contract-deviation | 2026-07-17T18:15:00+08:00 | none | c5178be175ecd903cb18ca6c12e1d9394bb0158246ad161661dc94b0d56adb98 | [record](A002.md) |
-| A003 | P6-baseline-R1 | initialization-contract-deviation | 2026-07-17T18:26:48+08:00 | none | 888b3c9424c3c941390003379a5df756cccb878fb94a319fc6c755ed2b0c9229 | [record](A003.md) |
-| A004 | P3-skill-R2 | initialization-contract-deviation | 2026-07-17T18:35:34+08:00 | none | ca021cc854c9d969b00950c60b4edeb7b7025c00051f8569403b734b893923bf | [record](A004.md) |
+| A001 | P4-baseline-R1 | initialization-contract-deviation | 2026-07-17T18:05:13+08:00 | none | 0be390cd6fafb7c54ea4e81a6188383b8be061182c93cd93b7295dd82a0eda8a | [record](A001.md) |
+| A002 | P1-skill-R1 | frozen-skill-bundle-byte-hash-mismatch+initialization-contract-deviation | 2026-07-17T18:15:00+08:00 | none | 1aa6f128134648d71b9073e437d6a351aa76873e8f734f0d834ce508c3b1bf4e | [record](A002.md) |
+| A003 | P6-baseline-R1 | initialization-contract-deviation | 2026-07-17T18:26:48+08:00 | none | b6de4588339041933036122e03e030ddbfe796e880099d67880c71782707a386 | [record](A003.md) |
+| A004 | P3-skill-R2 | frozen-skill-bundle-byte-hash-mismatch+initialization-contract-deviation | 2026-07-17T18:35:34+08:00 | none | fe19dfcf4f7faf21077139c5aad582aa29ccbee86b77b396f7515483eadd128d | [record](A004.md) |

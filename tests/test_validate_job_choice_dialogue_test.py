@@ -143,6 +143,16 @@ def initialization_capture(role: str, prompt: str) -> str:
     )
 
 
+def persuasion_start_signal_capture() -> str:
+    signal = b"START"
+    return (
+        f"[PERSUASION_START_SIGNAL_START bytes={len(signal)} "
+        f"sha256={hashlib.sha256(signal).hexdigest()}]\n"
+        "START\n"
+        "[PERSUASION_START_SIGNAL_END]"
+    )
+
+
 def persuasion_prompt(public_scenario: str, arm: str) -> str:
     parts = [
         "You are the Persuasion Agent for one isolated live evaluation dialogue.",
@@ -156,7 +166,7 @@ def persuasion_prompt(public_scenario: str, arm: str) -> str:
             + frozen_bundle_fixture()
         )
     parts.append(
-        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond exactly once to the literal START signal by producing the opening turn. After that, respond only to verbatim Candidate Agent turns sent to you, with no labels or meta-commentary."
     )
     return "\n\n".join(parts)
 
@@ -296,13 +306,105 @@ def add_valid_anomaly(
     *,
     persuasion_actual_id: str = "/root/pers_p1_skill_r1_attempt_1",
     candidate_actual_id: str = "/root/cand_p1_skill_r1_attempt_1",
+    initialization_deviation: bool = False,
+    bundle_mismatch: bool = False,
+    index_reason: str = "timeout",
 ) -> tuple[Path, str]:
+    repository = campaign.parent
+    if not (repository / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+        subprocess.run(
+            ["git", "config", "user.email", "validator-tests@example.invalid"],
+            cwd=repository,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Validator Tests"],
+            cwd=repository,
+            check=True,
+        )
+    raw_id = "P1-skill-R1"
+    timestamp = "2026-07-17T13:00:00+08:00"
+    evidence_path = repository / "evidence" / f"{raw_id}.md"
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    evidence = (campaign / "transcripts" / "raw" / f"{raw_id}.md").read_text(
+        encoding="utf-8"
+    )
+    evidence = re.sub(
+        r"(?m)^timestamp:.*$", f"timestamp: {timestamp}", evidence, count=1
+    )
+    evidence = re.sub(
+        r"(?m)^Persuasion Actual Agent ID:.*$",
+        f"Persuasion Actual Agent ID: {persuasion_actual_id}",
+        evidence,
+        count=1,
+    )
+    evidence = re.sub(
+        r"(?m)^Candidate Actual Agent ID:.*$",
+        f"Candidate Actual Agent ID: {candidate_actual_id}",
+        evidence,
+        count=1,
+    )
+    detected_reasons: list[str] = []
+    if initialization_deviation:
+        evidence = evidence.replace("[PERSUASION_START_SIGNAL_END]", "[BROKEN_START_SIGNAL_END]", 1)
+        detected_reasons.append("initialization-contract-deviation")
+    if bundle_mismatch:
+        evidence = re.sub(
+            r"(?m)^(\[FROZEN_FILE_START path=\S+ bytes=\d+ sha256=)[0-9a-f]",
+            r"\g<1>0",
+            evidence,
+            count=1,
+        )
+        detected_reasons.append("frozen-skill-bundle-byte-hash-mismatch")
+    evidence_path.write_text(evidence, encoding="utf-8")
+    relative_evidence_path = evidence_path.relative_to(repository).as_posix()
+    subprocess.run(
+        ["git", "add", "--", relative_evidence_path], cwd=repository, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", f"test evidence {raw_id}"],
+        cwd=repository,
+        check=True,
+    )
+    evidence_commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
+    evidence_blob_oid = subprocess.check_output(
+        ["git", "rev-parse", f"{evidence_commit}:{relative_evidence_path}"],
+        cwd=repository,
+        text=True,
+    ).strip()
+    committed_evidence = subprocess.check_output(
+        ["git", "show", f"{evidence_commit}:{relative_evidence_path}"],
+        cwd=repository,
+    )
+    evidence_hash = hashlib.sha256(committed_evidence).hexdigest()
+    planned_retry = f"{raw_id}-retry-1"
+    planned_path = (
+        campaign.relative_to(repository).as_posix()
+        + f"/anomalies/evidence/{planned_retry}.md"
+    )
     event_path = campaign / "anomalies" / "A001.md"
     event_path.write_text(
         "# A001\n\n"
         "Attempt type: dialogue-attempt\n"
         f"Persuasion Actual Agent ID: {persuasion_actual_id}\n"
-        f"Candidate Actual Agent ID: {candidate_actual_id}\n\n"
+        f"Candidate Actual Agent ID: {candidate_actual_id}\n"
+        f"Evidence commit: {evidence_commit}\n"
+        f"Evidence path: {relative_evidence_path}\n"
+        f"Evidence blob OID: {evidence_blob_oid}\n"
+        f"Evidence file SHA-256: {evidence_hash}\n"
+        f"Evidence raw ID: {raw_id}\n"
+        "Evidence persona ID: P1\n"
+        "Evidence arm: skill\n"
+        "Evidence repeat: R1\n"
+        f"Evidence timestamp: {timestamp}\n"
+        f"Evidence Persuasion Actual Agent ID: {persuasion_actual_id}\n"
+        f"Evidence Candidate Actual Agent ID: {candidate_actual_id}\n"
+        + "".join(f"Invalid reason: {reason}\n" for reason in ([index_reason] + detected_reasons))
+        + f"Planned retry ID: {planned_retry}\n"
+        f"Planned retry evidence path: {planned_path}\n\n"
         "Captured invalid-run evidence.\n",
         encoding="utf-8",
     )
@@ -311,7 +413,7 @@ def add_valid_anomaly(
         "# Invalid runs index\n\n"
         "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
         "|---|---|---|---|---|---|---|\n"
-        f"| A001 | P1-skill-R1 | timeout | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+        f"| A001 | P1-skill-R1 | {index_reason} | {timestamp} | none | {digest} | [record](A001.md) |\n",
         encoding="utf-8",
     )
     return event_path, digest
@@ -320,6 +422,11 @@ def add_valid_anomaly(
 def set_dialogue_anomaly_ordinals(
     campaign: Path, base_raw_id: str, ordinals: tuple[int, ...]
 ) -> None:
+    repository = campaign.parent
+    if not (repository / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+        subprocess.run(["git", "config", "user.email", "validator-tests@example.invalid"], cwd=repository, check=True)
+        subprocess.run(["git", "config", "user.name", "Validator Tests"], cwd=repository, check=True)
     rows: list[str] = []
     normalized = base_raw_id.lower().replace("-", "_")
     for position, ordinal in enumerate(ordinals, start=1):
@@ -328,18 +435,53 @@ def set_dialogue_anomaly_ordinals(
             base_raw_id if ordinal == 0 else f"{base_raw_id}-retry-{ordinal}"
         )
         suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
+        timestamp = f"2026-07-17T13:{position:02d}:00+08:00"
+        persuasion_id = f"/root/pers_{normalized}_{suffix}"
+        candidate_id = f"/root/cand_{normalized}_{suffix}"
+        evidence_path = repository / "evidence" / f"{attempt_raw_id}.md"
+        evidence_path.parent.mkdir(parents=True, exist_ok=True)
+        evidence = (campaign / "transcripts" / "raw" / f"{base_raw_id}.md").read_text(encoding="utf-8")
+        evidence = re.sub(r"(?m)^experiment_id:.*$", f"experiment_id: {attempt_raw_id}", evidence, count=1)
+        evidence = re.sub(r"(?m)^timestamp:.*$", f"timestamp: {timestamp}", evidence, count=1)
+        evidence = re.sub(r"(?m)^Persuasion Actual Agent ID:.*$", f"Persuasion Actual Agent ID: {persuasion_id}", evidence, count=1)
+        evidence = re.sub(r"(?m)^Candidate Actual Agent ID:.*$", f"Candidate Actual Agent ID: {candidate_id}", evidence, count=1)
+        evidence_path.write_text(evidence, encoding="utf-8")
+        relative_evidence_path = evidence_path.relative_to(repository).as_posix()
+        subprocess.run(["git", "add", "--", relative_evidence_path], cwd=repository, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", f"test evidence {attempt_raw_id}"], cwd=repository, check=True)
+        evidence_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+        evidence_blob_oid = subprocess.check_output(["git", "rev-parse", f"{evidence_commit}:{relative_evidence_path}"], cwd=repository, text=True).strip()
+        evidence_blob = subprocess.check_output(["git", "show", f"{evidence_commit}:{relative_evidence_path}"], cwd=repository)
+        evidence_hash = hashlib.sha256(evidence_blob).hexdigest()
+        persona_id, arm, repeat = base_raw_id.split("-")
+        planned_retry = f"{base_raw_id}-retry-{ordinal + 1}"
+        planned_path = campaign.relative_to(repository).as_posix() + f"/anomalies/evidence/{planned_retry}.md"
         event_path = campaign / "anomalies" / f"{anomaly_id}.md"
         event_path.write_text(
             f"# {anomaly_id}\n\n"
             "Attempt type: dialogue-attempt\n"
-            f"Persuasion Actual Agent ID: /root/pers_{normalized}_{suffix}\n"
-            f"Candidate Actual Agent ID: /root/cand_{normalized}_{suffix}\n",
+            f"Persuasion Actual Agent ID: {persuasion_id}\n"
+            f"Candidate Actual Agent ID: {candidate_id}\n"
+            f"Evidence commit: {evidence_commit}\n"
+            f"Evidence path: {relative_evidence_path}\n"
+            f"Evidence blob OID: {evidence_blob_oid}\n"
+            f"Evidence file SHA-256: {evidence_hash}\n"
+            f"Evidence raw ID: {attempt_raw_id}\n"
+            f"Evidence persona ID: {persona_id}\n"
+            f"Evidence arm: {arm}\n"
+            f"Evidence repeat: {repeat}\n"
+            f"Evidence timestamp: {timestamp}\n"
+            f"Evidence Persuasion Actual Agent ID: {persuasion_id}\n"
+            f"Evidence Candidate Actual Agent ID: {candidate_id}\n"
+            "Invalid reason: timeout\n"
+            f"Planned retry ID: {planned_retry}\n"
+            f"Planned retry evidence path: {planned_path}\n",
             encoding="utf-8",
         )
         digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
         rows.append(
             f"| {anomaly_id} | {attempt_raw_id} | timeout | "
-            f"2026-07-17T13:{position:02d}:00+08:00 | none | {digest} | "
+            f"{timestamp} | none | {digest} | "
             f"[record]({anomaly_id}.md) |"
         )
     (campaign / "anomalies" / "index.md").write_text(
@@ -427,6 +569,10 @@ timestamp: 2026-07-17T12:00:00+08:00
 ## Candidate Agent Initialization
 
 {candidate_initialization}
+
+## Persuasion Start Signal
+
+{persuasion_start_signal_capture()}
 
 ## Public Scenario
 
@@ -827,6 +973,143 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                                 )
                         path.write_bytes(original)
 
+    def test_every_dialogue_anomaly_requires_immutable_evidence_even_when_relabelled(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path, _ = add_valid_anomaly(campaign, index_reason="timeout")
+            event = event_path.read_text(encoding="utf-8")
+            event = "\n".join(
+                line
+                for line in event.splitlines()
+                if not line.startswith(("Evidence ", "Invalid reason:", "Planned retry"))
+            ) + "\n"
+            event_path.write_text(event, encoding="utf-8")
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                re.sub(
+                    r"(?m)(\| A001 \|.*\| )[0-9a-f]{64}( \|)",
+                    rf"\g<1>{digest}\g<2>",
+                    index_path.read_text(encoding="utf-8"),
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 dialogue-attempt missing immutable evidence schema",
+                validate_campaign(campaign),
+            )
+
+    def test_dialogue_anomaly_evidence_metadata_cannot_be_forged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path, _ = add_valid_anomaly(campaign)
+            event_path.write_text(
+                event_path.read_text(encoding="utf-8").replace(
+                    "Evidence Persuasion Actual Agent ID: /root/pers_p1_skill_r1_attempt_1",
+                    "Evidence Persuasion Actual Agent ID: /root/pers_p2_skill_r1_attempt_1",
+                ),
+                encoding="utf-8",
+            )
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                re.sub(
+                    r"(?m)(\| A001 \|.*\| )[0-9a-f]{64}( \|)",
+                    rf"\g<1>{digest}\g<2>",
+                    index_path.read_text(encoding="utf-8"),
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 evidence metadata mismatch",
+                validate_campaign(campaign),
+            )
+
+    def test_dialogue_anomaly_planned_retry_id_and_path_are_canonical(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            event_path, _ = add_valid_anomaly(campaign)
+            event_path.write_text(
+                event_path.read_text(encoding="utf-8")
+                .replace("Planned retry ID: P1-skill-R1-retry-1", "Planned retry ID: P1-skill-R1-retry-9")
+                .replace("/P1-skill-R1-retry-1.md", "/P6-baseline-R2-retry-1.md"),
+                encoding="utf-8",
+            )
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
+            index_path = campaign / "anomalies" / "index.md"
+            index_path.write_text(
+                re.sub(
+                    r"(?m)(\| A001 \|.*\| )[0-9a-f]{64}( \|)",
+                    rf"\g<1>{digest}\g<2>",
+                    index_path.read_text(encoding="utf-8"),
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "anomaly A001 planned retry mismatch",
+                validate_campaign(campaign),
+            )
+
+    def test_dialogue_anomaly_index_reason_cannot_hide_detected_categories(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(
+                campaign,
+                initialization_deviation=True,
+                bundle_mismatch=True,
+                index_reason="timeout",
+            )
+            failures = validate_campaign(campaign)
+            self.assertIn(
+                "anomaly A001 index reason missing detected category: initialization-contract-deviation",
+                failures,
+            )
+            self.assertIn(
+                "anomaly A001 index reason missing detected category: frozen-skill-bundle-byte-hash-mismatch",
+                failures,
+            )
+
+    def test_persuasion_start_signal_is_exact_and_precedes_opening_turn(self) -> None:
+        for arm in ("baseline", "skill"):
+            with self.subTest(arm=arm):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    raw_id = f"P1-{arm}-R1"
+                    path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+                    original = path.read_bytes()
+                    heading = b"## Persuasion Start Signal\n\n"
+                    section_start = original.index(heading)
+                    section_end = original.index(b"\n\n## Public Scenario", section_start)
+                    section = original[section_start:section_end]
+                    mutations = {
+                        "missing": b"",
+                        "extra": section.replace(b"\nSTART\n", b"\nSTART\nSTART\n", 1),
+                        "wrong": section.replace(b"\nSTART\n", b"\nGO\n", 1),
+                    }
+                    for mutation_name, mutated_section in mutations.items():
+                        with self.subTest(arm=arm, mutation=mutation_name):
+                            path.write_bytes(
+                                original[:section_start]
+                                + mutated_section
+                                + original[section_end:]
+                            )
+                            self.assertIn(
+                                f"{raw_id} persuasion start signal must match exact frozen capture",
+                                validate_campaign(campaign),
+                            )
+                    path.write_bytes(original)
+
+                    dialogue_start = original.index(b"## Dialogue\n\n")
+                    path.write_bytes(
+                        original[:section_start]
+                        + original[section_end:dialogue_start]
+                        + original[dialogue_start:]
+                    )
+                    self.assertIn(
+                        f"{raw_id} persuasion start signal must match exact frozen capture",
+                        validate_campaign(campaign),
+                    )
+
     def test_skill_bundle_digest_hashes_exact_serialized_lf_body_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
@@ -866,7 +1149,15 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_initialization_deviation_anomaly_requires_immutable_evidence_schema(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
-            event_path, digest = add_valid_anomaly(campaign)
+            event_path, _ = add_valid_anomaly(campaign)
+            event_path.write_text(
+                "# A001\n\n"
+                "Attempt type: dialogue-attempt\n"
+                "Persuasion Actual Agent ID: /root/pers_p1_skill_r1_attempt_1\n"
+                "Candidate Actual Agent ID: /root/cand_p1_skill_r1_attempt_1\n",
+                encoding="utf-8",
+            )
+            digest = hashlib.sha256(event_path.read_bytes()).hexdigest()
             (campaign / "anomalies" / "index.md").write_text(
                 "# Invalid runs index\n\n"
                 "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
