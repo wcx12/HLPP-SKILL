@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This Architecture v3 design is approved for implementation planning. It adds Git-history enforcement to the live dialogue campaign's anomaly, resolution, and finalized-raw evidence. It does not create, rerun, score, or modify any dialogue.
+This Architecture v3 design has been revised after design review and is pending final approval for implementation planning. It adds Git-history enforcement to the live dialogue campaign's anomaly, resolution, and finalized-raw evidence. It does not create, rerun, score, or modify any dialogue.
 
 This design supersedes earlier documents only where they describe anomaly or resolution mutability, append-only enforcement without Git history, record anchoring, resolution timing, or batch commit order:
 
@@ -47,17 +47,30 @@ All Git timestamps use committer time, not author time. All event and raw timest
 
 ## Legacy evidence anchoring
 
-The complete current blobs for `A001.md` through `A004.md` must equal their blobs at the legacy anchor forever.
+The complete blobs for `A001.md` through `A004.md` must equal their blobs at the legacy anchor in every post-anchor committed version in which campaign state is evaluated. Each path must exist with that exact blob from the anchor through every reachable descendant to `HEAD`. Modification, an intermediate change followed by a revert, deletion, rename, re-addition, or absence in any reachable descendant is invalid. The final worktree copies must also equal the anchor blobs.
 
 The anomaly-index header and exact A001 through A004 event-row bytes at the legacy anchor are also immutable. They must remain the first four event rows in the same order. Their fields, spacing, hashes, and links cannot be repaired or rewritten.
 
-The current anomaly-index prose contains a legacy implication that `retry_id` might later name a retry artifact. Architecture v3 permits exactly one migration-only correction of non-event scaffold prose while preserving the anchored header and four legacy rows byte for byte. The first committed version containing the canonical Architecture v3 scaffold becomes the scaffold activation version. From that version onward, non-event scaffold bytes are immutable and every later index change may add only canonical event rows.
+The current anomaly-index prose contains a legacy implication that `retry_id` might later name a retry artifact. Architecture v3 permits exactly one migration-only correction of non-event scaffold prose while preserving the anchored header and four legacy rows byte for byte. The canonical scaffold is this exact UTF-8, no-BOM, LF-only byte constant, including the final LF after the separator row:
+
+```text
+# Invalid runs index
+
+This is the append-only anomaly A-event ledger. Every A row and linked failure record is immutable after its introducing commit.
+Every `retry_id` is literal `none` forever. Resolution truth exists only in `anomalies/resolutions/index.md` and linked R records.
+Counts are derived only from event rows. After Architecture v3 activation, only canonical event rows may be appended; snapshots and other prose are forbidden.
+
+| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |
+|---|---|---|---|---|---|---|
+```
+
+The validator exposes this payload as one named exact-byte constant. The protocol contains one marked exact-byte fixture for that constant, and a mutation test extracts the marked payload and requires byte equality with the validator constant. Neither location may use a paraphrase or platform newline conversion. There must be exactly one first post-anchor commit that activates this scaffold. No earlier post-anchor commit may mutate the anchor scaffold or index bytes. The activation commit changes only the non-event scaffold: the legacy header and A001 through A004 rows remain exact. From that activation commit onward, the scaffold bytes are immutable and every later index change may add only canonical event rows.
 
 This migration exception never permits changing an event row. It also removes the old snapshot mechanism: event counts are derived from rows, and no mutable or append-only prose snapshots are added to either ledger.
 
 ## Immutable new A and R records
 
-Every indexed anomaly record after A004 and every indexed resolution record must have exactly one first-add commit reachable from `HEAD` after the legacy anchor. Canonical record paths cannot be renamed.
+Every indexed anomaly record after A004 and every indexed resolution record must have exactly one first-add commit reachable from `HEAD` after the legacy anchor. A new record and its corresponding index row must be introduced in the same commit. Canonical record paths cannot be renamed.
 
 For each such path, validation must reject:
 
@@ -71,12 +84,12 @@ Checking all reachable committed versions prevents a changed record from becomin
 
 Anomaly IDs are exactly `A001..ANN` in index append order. Resolution IDs are exactly `R001..RNNN` in index append order. For each event, the index ID, canonical filename stem, Markdown heading, and typed record ID field where present must be equal.
 
-Index links and files form exact sets:
+Index links and files form exact sets at every committed history version, not only at `HEAD`:
 
 - indexed A links equal all canonical `anomalies/A[0-9]{3}.md` files, excluding the index, evidence directory, and resolutions directory;
 - indexed R links equal all canonical `anomalies/resolutions/R[0-9]{3}.md` files, excluding the resolution index.
 
-Unindexed, orphan, duplicate, dangling, noncanonical, or extra record files are invalid.
+Unindexed, orphan, duplicate, dangling, noncanonical, or extra record files are invalid in any committed version. In precommit mode, each pending worktree record and pending row must also be introduced together: neither a row without its file nor a file without its row is a valid pending state.
 
 ## Append-only index history
 
@@ -98,9 +111,13 @@ In precommit mode, committed `HEAD` rows must be an exact prefix of worktree row
 
 ## Finalized raw and resolution immutability
 
-An anchored R record contains the canonical raw path, exact valid `attempt_id`, and SHA-256 of the finalized raw bytes. The current raw must match that SHA-256.
+For each fixed raw path, the finalized-raw anchor is its first add commit after `b1eeb54`, and that commit must also begin the path's single uninterrupted current lifetime through `HEAD`. A later re-add can never replace an earlier post-anchor add as the anchor: if the first post-anchor add does not survive unchanged to `HEAD`, the path has no valid finalized-raw anchor. The historical add at `5c73ad2cd9fbe63653c579c1cd8c271bfdd0e96c` and deletion at `f6b9aae60071300b78f824c309565ed51d59214e` are pre-anchor legacy history and are ignored when selecting the post-anchor finalized-add commit.
 
-From the R record's first-add commit through `HEAD`, every reachable committed version of the referenced raw must have the same bytes. A raw cannot be edited and then reverted after resolution. A coordinated raw and R rewrite also fails because the R record itself may never differ from its first-add blob.
+From the finalized-add commit through every reachable descendant to `HEAD`, the canonical raw path must exist with the identical finalized-add blob. Validation rejects modification, any intermediate change followed by a revert, deletion, rename, re-addition, or absence at any reachable descendant. The raw timestamp comparison uses this post-anchor finalized-add commit's committer timestamp.
+
+An anchored R record contains the canonical raw path, exact valid `attempt_id`, and SHA-256 of those finalized-add raw bytes. The current raw must match that SHA-256.
+
+The finalized-add lifetime check begins at commit 1, before the R exists, and continues through every reachable descendant after resolution. A coordinated raw and R rewrite fails because the raw may never differ from its finalized-add blob and the R record may never differ from its own first-add blob.
 
 All Architecture v2 cross-checks remain: an R event references an existing dialogue anomaly, matches its base raw ID, matches the same-base valid raw's exact `attempt_id`, uses the canonical repository path, and is forbidden for pre-spawn anomalies.
 
@@ -121,38 +138,40 @@ For a resolution:
 ```text
 anomaly timestamp <= R timestamp
 raw frontmatter timestamp <= R timestamp
-raw first-add commit committer timestamp <= R timestamp
-raw frontmatter timestamp <= raw first-add commit committer timestamp
+post-anchor finalized-add commit committer timestamp <= R timestamp
+raw frontmatter timestamp <= post-anchor finalized-add commit committer timestamp
 R timestamp <= R first-add commit committer timestamp
 ```
 
 The R index timestamp and R record timestamp remain exactly equal.
 
-## Validation phases
+## Validation phases and state machine
 
-### Precommit structural validation
+Every validation first audits all committed history through `HEAD`. Uncommitted records are pending evidence rather than immutable evidence. The validator then classifies the batch into exactly one state.
 
-Precommit mode validates all committed history through `HEAD` and may accept an uncommitted canonical suffix of new A or R rows with new linked records. It checks schemas, hashes, IDs, exact link/file sets, attempt semantics, and timestamp relationships.
+### S0: before commit 1
 
-Uncommitted new records are reported as pending Git anchors and are not yet immutable evidence. An uncommitted R may reference only a finalized raw that is already committed and byte-identical to `HEAD`. It cannot resolve an uncommitted raw.
+S0 permits a pending finalized raw together with pending A rows and records in the worktree. Each pending A record and row must appear together, form a canonical suffix over committed state, and pass structural schema, hash, identity, exact pending-set, attempt, and timestamp checks.
 
-### Final post-commit audit
+Pending dialogue anomalies, including same-base anomalies that the pending raw may eventually resolve, may temporarily have no R event in S0. No committed or pending R may resolve an uncommitted raw. S0 is precommit-only and can never satisfy final audit.
 
-Final mode requires:
+### S1: after commit 1 and before commit 2
 
-- no pending A or R events;
-- no untracked scoped A, R, or raw files;
-- all scoped worktree files equal `HEAD`;
-- every indexed new record has a valid first-add anchor;
-- all committed history, link-set, identity, raw-hash, and timestamp checks pass.
+In S1, the finalized raw and any new A records/rows are committed and anchored. If any unresolved dialogue A now has a same-base committed valid raw, the worktree must contain exactly one pending R record and pending R-index row for every such anomaly before commit 2. Each pending R record and row must appear together and satisfy all structural, raw-linkage, cardinality, identity, exact pending-set, and timestamp requirements.
 
-A batch or campaign may be declared complete only after final mode succeeds.
+S1 cannot pass final audit while any required R remains uncommitted. A pending R may reference only the committed, anchored finalized raw and may not resolve a pending or dirty raw.
+
+### S2: final after commit 2, or after commit 1 only for a zero-R batch
+
+S2 is the only final state. When dialogue anomalies require R events, it is reached only after commit 2. It requires exact zero-or-one Architecture v2 resolution cardinality, all required R records and rows committed together and first-add anchored, a clean scoped worktree equal to `HEAD`, exact committed link/file sets at every history version, and all history, identity, raw-hash, and timestamp checks.
+
+If commit 1 introduces no dialogue anomalies and no earlier unresolved dialogue anomaly becomes resolvable through its raws, no R event is required. In that zero-R case, the post-commit audit may classify commit 1 directly as S2; an empty commit 2 is forbidden.
 
 ## Migration and event commit workflow
 
 ### Architecture v3 migration
 
-One migration commit updates the validator, tests, protocol, superseded documentation, and execution instructions. It may canonicalize only the anomaly index's non-event prose. The anchored header and A001 through A004 row bytes remain unchanged. No dialogue or new event is created by the migration.
+One migration commit updates the validator, tests, protocol, superseded documentation, and execution instructions. It activates the one shared exact-LF canonical anomaly-index scaffold and may canonicalize only the old non-event prose. The anchored header and A001 through A004 row bytes remain unchanged, and no earlier post-anchor commit may have changed the scaffold. No dialogue or new event is created by the migration.
 
 ### Batch commit 1: raw and anomaly evidence
 
@@ -162,11 +181,13 @@ The raw frontmatter timestamp must not be later than this commit's committer tim
 
 ### Batch commit 2: resolution evidence
 
-Read the finalized raw's first-add committer timestamp from batch commit 1. Create one R event for every same-base dialogue anomaly resolved by that raw. Its timestamp must be no earlier than the anomaly timestamp, raw frontmatter timestamp, or raw first-add committer timestamp.
+Read the finalized raw's post-anchor finalized-add committer timestamp from batch commit 1. Create one R event for every same-base dialogue anomaly resolved by that raw. Its timestamp must be no earlier than the anomaly timestamp, raw frontmatter timestamp, or finalized-add committer timestamp.
 
 Run precommit validation, then commit the R records and R-index rows using the same synchronized clock. The R commit's committer timestamp must be no earlier than every R timestamp it introduces. Run final post-commit audit. Only then is the batch complete.
 
-If history or timestamp validation fails, anchored A or R evidence is never amended. Before an R exists, an invalid raw outcome is handled through the campaign's anomaly and retry rules. Once an R is committed, its raw is immutable.
+When commit 1 creates no required R events, skip commit 2 and run the final post-commit audit immediately. Never create an empty resolution commit.
+
+If a provisional commit 1 is malformed, it must be removed from the final reachable history before that history is shared, and the corrected commit-1 sequence must be recreated and revalidated. A bad provisional commit cannot remain as an ancestor followed by a corrective raw commit because finalized-raw lifetime validation would preserve the bad version. Before any R exists and before sharing, this recovery may replace the provisional commit rather than treat it as anchored campaign evidence. Once an R has been created or committed, commit 1 and its raw must never be amended, rebased away, or rewritten; failures are handled through the campaign's immutable anomaly and retry process.
 
 ## Required documentation reconciliation
 
@@ -176,22 +197,28 @@ Implementation must remove all contradictory operational instructions while pres
 - The attempt-identity implementation plan must mark its mutable retry-ID architecture, tests, and backfill instructions as superseded while retaining `attempt_id` and ordinal rules.
 - The attempt-identity and resolution-event designs must reference Architecture v3 for Git anchoring, two-commit ordering, and timestamps.
 - The protocol and dialogue execution Tasks 3 through 8 must require a Git worktree, both validation phases, the two batch commits, timestamp order, serialized index history, and exact record/link sets.
-- The anomaly-index scaffold receives its one-time canonical correction without changing the anchored header or legacy event rows. It must state that every A `retry_id` remains `none`, resolution truth exists only in R events, counts come from event rows, and future changes append rows only.
+- The anomaly-index scaffold receives its one-time canonical correction to the exact shared LF-byte constant without changing the anchored header or legacy event rows. The protocol fixture and validator reference that same constant rather than duplicate its wording.
 
 ## Validation and mutation-test requirements
 
 Implementation testing must cover at least:
 
 - missing, unknown, or non-ancestor legacy anchor;
-- changed legacy A blob, header, or event row;
+- a post-anchor changed, changed-then-reverted, missing, deleted, renamed, or re-added legacy A001–A004 path, plus a changed legacy header or event row;
+- a missing, duplicate, premature, or non-unique scaffold activation, an earlier post-anchor scaffold mutation, a scaffold byte/line-ending mismatch, or a post-activation scaffold change;
 - a changed-then-reverted A or R record;
-- record deletion and re-addition or rename;
-- orphan, unindexed, duplicated, dangling, or noncanonical A/R files and links;
+- record deletion and re-addition or rename, and a record/index row introduced in different commits;
+- orphan, unindexed, duplicated, dangling, or noncanonical A/R files and links at an intermediate committed version as well as current state;
 - duplicate, skipped, reordered, filename-mismatched, heading-mismatched, or record-mismatched A and R IDs;
 - index row edit, removal, reorder, insertion, or non-row change after activation;
 - divergent index-changing commits;
-- precommit acceptance and final rejection of pending uncommitted events;
+- S0 acceptance of a pending raw plus pending A record/row pairs, temporary unresolved dialogue anomalies, rejection of a pending file/row split, rejection of final audit, and rejection of any R against the uncommitted raw;
+- S1 recognition after commit 1, mandatory pending R record/row pairs for every newly resolvable dialogue anomaly, rejection of a missing/partial pending R set, and rejection of final audit during the raw-commit-to-R gap;
+- S2 acceptance only after commit 2 with exact resolution cardinality and clean anchored history;
+- a zero-dialogue-anomaly/zero-R batch that passes final audit directly after commit 1 and rejects an empty commit 2;
+- a provisional bad commit 1 that remains reachable, versus permitted pre-share replacement before any R exists;
 - an R event that references an uncommitted raw;
+- finalized-raw anchoring that ignores the legacy `5c73ad2` add/`f6b9aae` delete, plus post-finalized-add modification, intermediate change/revert, absence, delete, rename, or re-add;
 - a coordinated raw and R rewrite;
 - every timestamp inequality, including allowed equality;
 - a dirty or untracked scoped worktree in final mode.
