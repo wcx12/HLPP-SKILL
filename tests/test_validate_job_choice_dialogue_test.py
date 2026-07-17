@@ -539,6 +539,25 @@ def set_dialogue_anomaly_ordinals(
     )
 
 
+def set_valid_raw_attempt(campaign: Path, raw_id: str, ordinal: int) -> None:
+    attempt_id = raw_id if ordinal == 0 else f"{raw_id}-retry-{ordinal}"
+    old_suffix = "attempt_1"
+    new_suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
+    raw_path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+    raw = raw_path.read_text(encoding="utf-8")
+    raw = re.sub(r"(?m)^attempt_id:.*$", f"attempt_id: {attempt_id}", raw, count=1)
+    raw = raw.replace(old_suffix, new_suffix)
+    raw_path.write_text(raw, encoding="utf-8", newline="\n")
+
+
+def set_anomaly_retry_resolution(campaign: Path, attempt_id: str) -> None:
+    index_path = campaign / "anomalies" / "index.md"
+    index_path.write_text(
+        index_path.read_text(encoding="utf-8").replace("| none |", f"| {attempt_id} |"),
+        encoding="utf-8",
+    )
+
+
 def build_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
     for directory in (
@@ -598,6 +617,7 @@ def build_valid_fixture(root: Path) -> Path:
                 )
                 raw_text = f"""---
 experiment_id: {raw_id}
+attempt_id: {raw_id}
 persona_id: {persona_id}
 arm: {arm}
 repeat: {repeat}
@@ -690,7 +710,7 @@ Candidate recorded a voluntary choice.
 
 After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one ledger row. The five ledger fields are `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; write literal `none` when a field has no new information. Stop immediately after exactly three consecutive roundtrips whose five ledger values are all `none`. Any uncertain boundary is an anomaly requiring manual review.
 
-Every valid raw run records campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; initial task names are `pers_<raw_id_lowercase_with_underscores>_attempt_1` and `cand_<raw_id_lowercase_with_underscores>_attempt_1`, while retries are `pers_<raw_id_lowercase_with_underscores>_retry_<N>` and `cand_<raw_id_lowercase_with_underscores>_retry_<N>`. Failed dialogue-attempt ordinals are unique and exactly contiguous `0..N-1` in anomaly index order, so the successful retry is ordinal N (equivalently the highest failed ordinal plus one); a pre-spawn infrastructure record consumes no dialogue attempt ordinal. Records also contain message SHA-256 linkage and `Boundary review: clear`.
+Every valid raw run keeps a fixed raw slot and records `attempt_id`, campaign labels `PA-<raw_id>` and `CA-<raw_id>`, plus the Persuasion and Candidate Actual Agent ID exactly as returned by spawn. Every Actual Agent ID must match `^/root(?:/[a-z][a-z0-9_]*)+$`; initial task names are `pers_<base_lowercase_with_underscores>_attempt_1` and `cand_<base_lowercase_with_underscores>_attempt_1`, while retries are `pers_<base_lowercase_with_underscores>_retry_<N>` and `cand_<base_lowercase_with_underscores>_retry_<N>`. Failed dialogue-attempt ordinals are unique and exactly contiguous `0..N-1` in anomaly index order, so the successful attempt is ordinal N; a pre-spawn infrastructure record consumes no dialogue attempt ordinal. `retry_id` remains `none` until resolution; valid raw `attempt_id` entities are the only referenceable entities. Records also contain message SHA-256 linkage and `Boundary review: clear`.
 
 Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent IDs exactly as returned by spawn; they differ and join the same global uniqueness set. A pre-spawn-infrastructure record is the only exception: it contains `Spawn status: not-spawned`, no Actual Agent ID fields, one frozen pre-spawn reason code, and the exact minimal schema.
 
@@ -1177,7 +1197,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertIn(
-                "anomaly A001 retry_id must match canonical retry artifact: P1-skill-R1-retry-1",
+                "anomaly A001 retry_id must reference same-base valid attempt_id: P1-skill-R1",
                 validate_campaign(campaign),
             )
 
@@ -1468,15 +1488,85 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertEqual([], validate_campaign(campaign))
 
             add_valid_anomaly(campaign)
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-1")
+            self.assertEqual([], validate_campaign(campaign))
+
+    def test_initial_success_attempt_id_is_the_referenceable_base_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            self.assertEqual([], validate_campaign(campaign))
+            raw_path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+            raw_path.write_text(
+                raw_path.read_text(encoding="utf-8").replace(
+                    "attempt_id: P1-baseline-R1\n", "", 1
+                ),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "P1-baseline-R1 missing frontmatter field: attempt_id",
+                validate_campaign(campaign),
+            )
+
+    def test_successful_retry_attempt_id_resolves_same_base_anomalies(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-2")
+            self.assertEqual([], validate_campaign(campaign))
+
+    def test_anomaly_retry_id_rejects_wrong_base_raw_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1")
+            self.assertIn(
+                "anomaly A001 retry_id is not a valid raw attempt_id: P1-skill-R1",
+                validate_campaign(campaign),
+            )
+
+    def test_anomaly_retry_id_rejects_nonexistent_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-9")
+            self.assertIn(
+                "anomaly A001 retry_id is not a valid raw attempt_id: P1-skill-R1-retry-9",
+                validate_campaign(campaign),
+            )
+
+    def test_anomaly_retry_id_rejects_unrelated_valid_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+            set_anomaly_retry_resolution(campaign, "P5-baseline-R1")
+            self.assertIn(
+                "anomaly A001 retry_id must reference same-base valid attempt_id: P1-skill-R1-retry-1",
+                validate_campaign(campaign),
+            )
+
+    def test_attempt_id_and_agent_ordinal_must_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
             raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
             raw_path.write_text(
                 raw_path.read_text(encoding="utf-8").replace(
-                    "p1_skill_r1_attempt_1", "p1_skill_r1_retry_1"
+                    "attempt_id: P1-skill-R1",
+                    "attempt_id: P1-skill-R1-retry-1",
+                    1,
                 ),
                 encoding="utf-8",
-                newline="\n",
             )
-            self.assertEqual([], validate_campaign(campaign))
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-1")
+            self.assertIn(
+                "P1-skill-R1 Actual Agent IDs do not match attempt_id ordinal",
+                validate_campaign(campaign),
+            )
 
     def test_valid_run_rejects_stale_or_mismatched_attempt_task_names(self) -> None:
         mutations = (
@@ -1547,14 +1637,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
-            raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
-            raw_path.write_text(
-                raw_path.read_text(encoding="utf-8").replace(
-                    "p1_skill_r1_attempt_1", "p1_skill_r1_retry_2"
-                ),
-                encoding="utf-8",
-                newline="\n",
-            )
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
+            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-2")
             self.assertEqual([], validate_campaign(campaign))
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
@@ -2017,7 +2101,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         expected = "duplicate anomaly_id: A001"
                     elif mutation == "invalid-retry":
                         index_path.write_text(index_path.read_text(encoding="utf-8").replace("| none |", "| missing |"), encoding="utf-8")
-                        expected = "anomaly A001 invalid retry_id: missing"
+                        expected = "anomaly A001 retry_id is not a valid raw attempt_id: missing"
                     else:
                         index_path.write_text(index_path.read_text(encoding="utf-8").replace("| none |", "| A001 |"), encoding="utf-8")
                         expected = "anomaly A001 cannot self-reference retry_id"
@@ -2116,7 +2200,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "# Invalid runs index\n\n"
                 "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
                 "|---|---|---|---|---|---|---|\n"
-                f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
+                f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | P1-skill-R1 | {digest} | [record](A001.md) |\n",
                 encoding="utf-8",
             )
             self.assertEqual([], validate_campaign(campaign))

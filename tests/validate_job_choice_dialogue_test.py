@@ -522,12 +522,16 @@ def validate_campaign(campaign: Path) -> list[str]:
         "campaign labels `PA-<raw_id>` and `CA-<raw_id>`",
         "Actual Agent ID exactly as returned by spawn",
         "`^/root(?:/[a-z][a-z0-9_]*)+$`",
-        "`pers_<raw_id_lowercase_with_underscores>_attempt_1`",
-        "`cand_<raw_id_lowercase_with_underscores>_attempt_1`",
-        "`pers_<raw_id_lowercase_with_underscores>_retry_<N>`",
-        "`cand_<raw_id_lowercase_with_underscores>_retry_<N>`",
-        "successful retry is ordinal N",
+        "`attempt_id`",
+        "fixed raw slot",
+        "`pers_<base_lowercase_with_underscores>_attempt_1`",
+        "`cand_<base_lowercase_with_underscores>_attempt_1`",
+        "`pers_<base_lowercase_with_underscores>_retry_<N>`",
+        "`cand_<base_lowercase_with_underscores>_retry_<N>`",
+        "successful attempt is ordinal N",
         "unique and exactly contiguous `0..N-1` in anomaly index order",
+        "`retry_id` remains `none` until resolution",
+        "valid raw `attempt_id` entities are the only referenceable entities",
         "`Attempt type: dialogue-attempt`",
         "pre-spawn-infrastructure",
         "Spawn status: not-spawned",
@@ -565,6 +569,7 @@ def validate_campaign(campaign: Path) -> list[str]:
 
     required_fields = (
         "experiment_id",
+        "attempt_id",
         "persona_id",
         "arm",
         "repeat",
@@ -582,6 +587,8 @@ def validate_campaign(campaign: Path) -> list[str]:
         "## Terminal Evidence",
     )
     raw_frontmatters: dict[str, dict[str, str]] = {}
+    raw_attempt_ids: dict[str, str] = {}
+    attempt_id_to_raw_id: dict[str, str] = {}
     actual_agent_ids: list[str] = []
     raw_actual_agent_ids: dict[str, tuple[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
@@ -603,6 +610,18 @@ def validate_campaign(campaign: Path) -> list[str]:
         persona_id, arm, repeat = raw_id.split("-")
         if frontmatter.get("experiment_id") != raw_id:
             failures.append(f"{raw_id} experiment_id must match file stem")
+        attempt_id = frontmatter.get("attempt_id", "")
+        attempt_identity = _attempt_identity(attempt_id)
+        if attempt_id and (
+            attempt_identity is None or attempt_identity[0] != raw_id
+        ):
+            failures.append(f"{raw_id} invalid attempt_id: {attempt_id}")
+        elif attempt_id:
+            raw_attempt_ids[raw_id] = attempt_id
+            if attempt_id in attempt_id_to_raw_id:
+                failures.append(f"duplicate attempt_id: {attempt_id}")
+            else:
+                attempt_id_to_raw_id[attempt_id] = raw_id
         for field, expected_value in (
             ("persona_id", persona_id),
             ("arm", arm),
@@ -1382,16 +1401,21 @@ def validate_campaign(campaign: Path) -> list[str]:
         attempt_identity = _attempt_identity(raw_id)
         assert attempt_identity is not None
         base_raw_id, attempt_ordinal = attempt_identity
-        expected_retry_artifact = f"{base_raw_id}-retry-{attempt_ordinal + 1}"
         if retry_id == anomaly_id:
             failures.append(
                 f"anomaly {anomaly_id} cannot self-reference retry_id"
             )
-        elif retry_id != "none" and retry_id not in anomaly_ids | expected_raw | raw_event_ids:
-            failures.append(f"anomaly {anomaly_id} invalid retry_id: {retry_id}")
-        elif retry_id != "none" and retry_id != expected_retry_artifact:
+        elif retry_id != "none" and retry_id not in attempt_id_to_raw_id:
             failures.append(
-                f"anomaly {anomaly_id} retry_id must match canonical retry artifact: {expected_retry_artifact}"
+                f"anomaly {anomaly_id} retry_id is not a valid raw attempt_id: {retry_id}"
+            )
+        elif (
+            retry_id != "none"
+            and attempt_id_to_raw_id[retry_id] != base_raw_id
+        ):
+            expected_resolution = raw_attempt_ids.get(base_raw_id, "missing")
+            failures.append(
+                f"anomaly {anomaly_id} retry_id must reference same-base valid attempt_id: {expected_resolution}"
             )
         link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", link)
         assert link_match is not None
@@ -1611,19 +1635,44 @@ def validate_campaign(campaign: Path) -> list[str]:
                 f"{base_raw_id} failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order"
             )
 
+    for anomaly_id, raw_id, _, _, retry_id, _, _ in event_rows:
+        attempt_identity = _attempt_identity(raw_id)
+        assert attempt_identity is not None
+        base_raw_id, _ = attempt_identity
+        resolved_attempt_id = raw_attempt_ids.get(base_raw_id)
+        if resolved_attempt_id is not None and retry_id == "none":
+            failures.append(
+                f"anomaly {anomaly_id} retry_id must equal resolved valid attempt_id: {resolved_attempt_id}"
+            )
+
     for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):
         failed_ordinals = failed_attempt_ordinals.get(raw_id, [])
         successful_ordinal = len(failed_ordinals)
+        expected_attempt_id = (
+            raw_id
+            if successful_ordinal == 0
+            else f"{raw_id}-retry-{successful_ordinal}"
+        )
+        attempt_id = raw_attempt_ids.get(raw_id, "")
+        if attempt_id and attempt_id != expected_attempt_id:
+            failures.append(
+                f"{raw_id} attempt_id must equal successful attempt identity: {expected_attempt_id}"
+            )
+        parsed_attempt = _attempt_identity(attempt_id)
+        task_ordinal = parsed_attempt[1] if parsed_attempt is not None else successful_ordinal
         expected_persuasion_task = _expected_attempt_task_name(
-            "pers", raw_id, successful_ordinal
+            "pers", raw_id, task_ordinal
         )
         expected_candidate_task = _expected_attempt_task_name(
-            "cand", raw_id, successful_ordinal
+            "cand", raw_id, task_ordinal
         )
         if (
             persuasion_id.rsplit("/", 1)[-1] != expected_persuasion_task
             or candidate_id.rsplit("/", 1)[-1] != expected_candidate_task
         ):
+            failures.append(
+                f"{raw_id} Actual Agent IDs do not match attempt_id ordinal"
+            )
             failures.append(
                 f"{raw_id} Actual Agent IDs do not match successful attempt task names"
             )
