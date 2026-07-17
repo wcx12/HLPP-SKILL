@@ -17,9 +17,7 @@ The two valid-run Actual Agent ID task basenames are derived from `attempt_id`: 
 
 ## Resolution references
 
-The validator builds a first-class map from every valid raw `attempt_id` to its fixed raw slot. These valid attempt IDs are the only entities that an anomaly may reference as a completed resolution.
-
-An anomaly index `retry_id` remains `none` while unresolved. After a valid same-base resolution exists, a non-`none` `retry_id` must exactly equal that valid raw's `attempt_id`. An existing raw ID, anomaly ID, or another base's attempt ID is not sufficient. Missing or unrelated IDs are invalid.
+This section is superseded by [Job-Choice Persuasion Resolution Events Architecture Amendment](2026-07-17-job-choice-persuasion-resolution-events-design.md). Anomaly A rows and records never change, every A-row `retry_id` remains literal `none`, and separate append-only R events are the sole resolution truth.
 
 The anomaly record's `Planned retry ID` and `Planned retry evidence path` remain the immediate next ordinal for that failed attempt. They describe the next planned execution and are independent of the eventual resolution reference.
 
@@ -30,8 +28,8 @@ The anomaly record's `Planned retry ID` and `Planned retry evidence path` remain
 3. Derive the expected successful attempt ID for each raw from N and compare it to frontmatter.
 4. Validate successful agent task basenames against the derived ordinal.
 5. Build the unique valid-attempt reference map.
-6. Validate each non-`none` anomaly `retry_id` against the same-base valid raw's exact `attempt_id`; reject missing, unrelated, and arbitrary existing entities.
+6. Validate append-only R events against immutable A events and the same-base valid raw's exact attempt ID, path, and bytes.
 
 ## Documentation and tests
 
-The protocol raw schema and implementation-plan Tasks 3–8 will require `attempt_id` and explain resolution references. Tests cover initial success, successful retry resolution, wrong-base raw references, nonexistent retry IDs, unrelated attempt IDs, and attempt-ID/agent-ordinal mismatch. Existing A001–A004 remain unresolved with `retry_id: none`. No dialogue is rerun as part of this change.
+The protocol raw schema and implementation-plan Tasks 3–8 require `attempt_id`. Architecture v2 tests and instructions use separate append-only resolution events rather than mutating anomaly `retry_id`. Existing A001–A004 remain unresolved with `retry_id: none`. No dialogue is rerun as part of this change.
