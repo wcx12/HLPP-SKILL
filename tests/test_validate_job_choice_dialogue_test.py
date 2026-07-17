@@ -354,6 +354,7 @@ def add_valid_anomaly(
     initialization_deviation: bool = False,
     bundle_mismatch: bool = False,
     index_reason: str = "timeout",
+    resolved: bool = True,
 ) -> tuple[Path, str]:
     repository = campaign.parent
     if not (repository / ".git").exists():
@@ -461,11 +462,30 @@ def add_valid_anomaly(
         f"| A001 | P1-skill-R1 | {index_reason} | {timestamp} | none | {digest} | [record](A001.md) |\n",
         encoding="utf-8",
     )
+    if resolved:
+        raw = (campaign / "transcripts" / "raw" / f"{raw_id}.md").read_text(
+            encoding="utf-8"
+        )
+        attempt_match = re.search(r"(?m)^attempt_id:\s*(\S+)$", raw)
+        assert attempt_match is not None
+        resolution = add_resolution_event(
+            campaign,
+            "R001",
+            "A001",
+            raw_id,
+            attempt_match.group(1),
+            "2026-07-17T14:01:00+08:00",
+        )
+        write_resolution_index(campaign, (resolution,))
     return event_path, digest
 
 
 def set_dialogue_anomaly_ordinals(
-    campaign: Path, base_raw_id: str, ordinals: tuple[int, ...]
+    campaign: Path,
+    base_raw_id: str,
+    ordinals: tuple[int, ...],
+    *,
+    resolved: bool = False,
 ) -> None:
     repository = campaign.parent
     if not (repository / ".git").exists():
@@ -688,12 +708,93 @@ def set_valid_raw_attempt(campaign: Path, raw_id: str, ordinal: int) -> None:
     raw_path.write_text(raw, encoding="utf-8", newline="\n")
 
 
-def set_anomaly_retry_resolution(campaign: Path, attempt_id: str) -> None:
-    index_path = campaign / "anomalies" / "index.md"
-    index_path.write_text(
-        index_path.read_text(encoding="utf-8").replace("| none |", f"| {attempt_id} |"),
-        encoding="utf-8",
+def add_resolution_event(
+    campaign: Path,
+    resolution_id: str,
+    anomaly_id: str,
+    base_raw_id: str,
+    valid_attempt_id: str,
+    timestamp: str,
+) -> Path:
+    resolution_directory = campaign / "anomalies" / "resolutions"
+    resolution_directory.mkdir(parents=True, exist_ok=True)
+    raw_path = campaign / "transcripts" / "raw" / f"{base_raw_id}.md"
+    repo_path = (
+        "evals/job-choice-persuasion-dialogue-test/transcripts/raw/"
+        f"{base_raw_id}.md"
     )
+    record_path = resolution_directory / f"{resolution_id}.md"
+    record_path.write_text(
+        f"# {resolution_id}\n\n"
+        "Event type: dialogue-attempt-resolution\n"
+        f"Resolution ID: {resolution_id}\n"
+        f"Anomaly ID: {anomaly_id}\n"
+        f"Base raw ID: {base_raw_id}\n"
+        f"Valid attempt ID: {valid_attempt_id}\n"
+        f"Raw repo path: {repo_path}\n"
+        f"Raw SHA-256: {hashlib.sha256(raw_path.read_bytes()).hexdigest()}\n"
+        f"Resolution timestamp: {timestamp}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return record_path
+
+
+def write_resolution_index(campaign: Path, record_paths: tuple[Path, ...]) -> None:
+    rows: list[str] = []
+    for record_path in record_paths:
+        record = record_path.read_text(encoding="utf-8")
+        resolution_id = re.search(r"(?m)^Resolution ID: (R\d{3})$", record)
+        anomaly_id = re.search(r"(?m)^Anomaly ID: (A\d{3})$", record)
+        base_raw_id = re.search(r"(?m)^Base raw ID: (\S+)$", record)
+        attempt_id = re.search(r"(?m)^Valid attempt ID: (\S+)$", record)
+        timestamp = re.search(r"(?m)^Resolution timestamp: (\S+)$", record)
+        assert all(
+            match is not None
+            for match in (resolution_id, anomaly_id, base_raw_id, attempt_id, timestamp)
+        )
+        digest = hashlib.sha256(record_path.read_bytes()).hexdigest()
+        rows.append(
+            f"| {resolution_id.group(1)} | {anomaly_id.group(1)} | "
+            f"{base_raw_id.group(1)} | {attempt_id.group(1)} | "
+            f"{timestamp.group(1)} | {digest} | [record]({record_path.name}) |"
+        )
+    resolution_directory = campaign / "anomalies" / "resolutions"
+    resolution_directory.mkdir(parents=True, exist_ok=True)
+    (resolution_directory / "index.md").write_text(
+        "# Resolution events index\n\n"
+        "| resolution_id | anomaly_id | base_raw_id | valid_attempt_id | "
+        "timestamp | hash | link |\n"
+        "|---|---|---|---|---|---|---|\n"
+        + "\n".join(rows)
+        + ("\n" if rows else ""),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def resolve_dialogue_anomalies(campaign: Path, valid_attempt_id: str) -> None:
+    base_raw_id = re.sub(r"-retry-\d+$", "", valid_attempt_id)
+    index = (campaign / "anomalies" / "index.md").read_text(encoding="utf-8")
+    anomaly_ids = [
+        fields[0]
+        for line in index.splitlines()[4:]
+        if line.startswith("|")
+        for fields in ([field.strip() for field in line.strip("|").split("|")],)
+        if len(fields) == 7 and fields[2] != "pre-spawn-infrastructure"
+    ]
+    records = tuple(
+        add_resolution_event(
+            campaign,
+            f"R{position:03d}",
+            anomaly_id,
+            base_raw_id,
+            valid_attempt_id,
+            f"2026-07-17T14:{position:02d}:00+08:00",
+        )
+        for position, anomaly_id in enumerate(anomaly_ids, start=1)
+    )
+    write_resolution_index(campaign, records)
 
 
 def build_valid_fixture(root: Path) -> Path:
@@ -704,8 +805,11 @@ def build_valid_fixture(root: Path) -> Path:
         campaign / "transcripts" / "anonymized",
         campaign / "judging",
         campaign / "anomalies",
+        campaign / "anomalies" / "resolutions",
     ):
         directory.mkdir(parents=True, exist_ok=True)
+
+    write_resolution_index(campaign, ())
 
     for persona_number, filename in enumerate(PERSONA_FILES, start=1):
         persona_id = f"P{persona_number}"
@@ -1279,6 +1383,101 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         validate_campaign(campaign),
                     )
 
+    def test_dialogue_anomaly_requires_one_resolution_after_valid_raw_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign, resolved=False)
+            self.assertIn(
+                "dialogue anomaly A001 requires exactly one resolution event",
+                validate_campaign(campaign),
+            )
+
+    def test_two_dialogue_failures_can_share_one_final_valid_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_dialogue_anomaly_ordinals(
+                campaign, "P1-skill-R1", (0, 1), resolved=False
+            )
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
+            first = add_resolution_event(
+                campaign,
+                "R001",
+                "A001",
+                "P1-skill-R1",
+                "P1-skill-R1-retry-2",
+                "2026-07-17T14:01:00+08:00",
+            )
+            second = add_resolution_event(
+                campaign,
+                "R002",
+                "A002",
+                "P1-skill-R1",
+                "P1-skill-R1-retry-2",
+                "2026-07-17T14:02:00+08:00",
+            )
+            write_resolution_index(campaign, (first, second))
+            self.assertEqual([], validate_campaign(campaign))
+
+    def test_unresolved_dialogue_anomaly_has_no_premature_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign, resolved=False)
+            record = add_resolution_event(
+                campaign,
+                "R001",
+                "A001",
+                "P1-skill-R1",
+                "P1-skill-R1-retry-1",
+                "2026-07-17T14:01:00+08:00",
+            )
+            (campaign / "transcripts" / "raw" / "P1-skill-R1.md").unlink()
+            write_resolution_index(campaign, (record,))
+            self.assertIn(
+                "resolution R001 is premature without same-base valid raw",
+                validate_campaign(campaign),
+            )
+
+    def test_resolution_rejects_duplicate_or_orphan_anomaly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign, resolved=False)
+            first = add_resolution_event(
+                campaign, "R001", "A001", "P1-skill-R1", "P1-skill-R1", "2026-07-17T14:01:00+08:00"
+            )
+            second = add_resolution_event(
+                campaign, "R002", "A001", "P1-skill-R1", "P1-skill-R1", "2026-07-17T14:02:00+08:00"
+            )
+            write_resolution_index(campaign, (first, second))
+            self.assertIn(
+                "duplicate resolution for anomaly A001", validate_campaign(campaign)
+            )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            record = add_resolution_event(
+                campaign, "R001", "A999", "P1-skill-R1", "P1-skill-R1", "2026-07-17T14:01:00+08:00"
+            )
+            write_resolution_index(campaign, (record,))
+            self.assertIn(
+                "resolution R001 references missing dialogue anomaly",
+                validate_campaign(campaign),
+            )
+
+    def test_resolution_cannot_target_pre_spawn_anomaly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_mixed_anomaly_sequence(
+                campaign, (("pre-spawn-infrastructure", "P1-skill-R1"),)
+            )
+            record = add_resolution_event(
+                campaign, "R001", "A001", "P1-skill-R1", "P1-skill-R1", "2026-07-17T14:01:00+08:00"
+            )
+            write_resolution_index(campaign, (record,))
+            self.assertIn(
+                "resolution R001 cannot target pre-spawn anomaly",
+                validate_campaign(campaign),
+            )
+
     def test_dialogue_anomaly_planned_retry_id_and_path_are_canonical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
@@ -1373,7 +1572,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         validate_campaign(campaign),
                     )
 
-    def test_anomaly_retry_id_must_name_its_exact_canonical_retry_artifact(self) -> None:
+    def test_anomaly_retry_id_never_names_a_resolution_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
             add_valid_anomaly(campaign)
@@ -1386,7 +1585,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertIn(
-                "anomaly A001 retry_id must reference same-base valid attempt_id: P1-skill-R1",
+                "anomaly A001 retry_id must be literal none",
                 validate_campaign(campaign),
             )
 
@@ -1676,9 +1875,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             campaign = build_valid_fixture(Path(temporary_directory))
             self.assertEqual([], validate_campaign(campaign))
 
-            add_valid_anomaly(campaign)
+            add_valid_anomaly(campaign, resolved=False)
             set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-1")
+            resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
             self.assertEqual([], validate_campaign(campaign))
 
     def test_initial_success_attempt_id_is_the_referenceable_base_id(self) -> None:
@@ -1702,41 +1901,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             campaign = build_valid_fixture(Path(temporary_directory))
             set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
             set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-2")
+            resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-2")
             self.assertEqual([], validate_campaign(campaign))
-
-    def test_anomaly_retry_id_rejects_wrong_base_raw_reference(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            campaign = build_valid_fixture(Path(temporary_directory))
-            add_valid_anomaly(campaign)
-            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1")
-            self.assertIn(
-                "anomaly A001 retry_id is not a valid raw attempt_id: P1-skill-R1",
-                validate_campaign(campaign),
-            )
-
-    def test_anomaly_retry_id_rejects_nonexistent_retry(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            campaign = build_valid_fixture(Path(temporary_directory))
-            add_valid_anomaly(campaign)
-            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-9")
-            self.assertIn(
-                "anomaly A001 retry_id is not a valid raw attempt_id: P1-skill-R1-retry-9",
-                validate_campaign(campaign),
-            )
-
-    def test_anomaly_retry_id_rejects_unrelated_valid_attempt(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            campaign = build_valid_fixture(Path(temporary_directory))
-            add_valid_anomaly(campaign)
-            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
-            set_anomaly_retry_resolution(campaign, "P5-baseline-R1")
-            self.assertIn(
-                "anomaly A001 retry_id must reference same-base valid attempt_id: P1-skill-R1-retry-1",
-                validate_campaign(campaign),
-            )
 
     def test_attempt_id_and_agent_ordinal_must_match(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1751,7 +1917,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-1")
+            resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
             self.assertIn(
                 "P1-skill-R1 Actual Agent IDs do not match attempt_id ordinal",
                 validate_campaign(campaign),
@@ -1827,7 +1993,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             campaign = build_valid_fixture(Path(temporary_directory))
             set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
             set_valid_raw_attempt(campaign, "P1-skill-R1", 2)
-            set_anomaly_retry_resolution(campaign, "P1-skill-R1-retry-2")
+            resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-2")
             self.assertEqual([], validate_campaign(campaign))
 
     def test_dialogue_requires_complete_first_to_last_alternation(self) -> None:
@@ -2290,10 +2456,10 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         expected = "duplicate anomaly_id: A001"
                     elif mutation == "invalid-retry":
                         index_path.write_text(index_path.read_text(encoding="utf-8").replace("| none |", "| missing |"), encoding="utf-8")
-                        expected = "anomaly A001 retry_id is not a valid raw attempt_id: missing"
+                        expected = "anomaly A001 retry_id must be literal none"
                     else:
                         index_path.write_text(index_path.read_text(encoding="utf-8").replace("| none |", "| A001 |"), encoding="utf-8")
-                        expected = "anomaly A001 cannot self-reference retry_id"
+                        expected = "anomaly A001 retry_id must be literal none"
                     self.assertIn(expected, validate_campaign(campaign))
 
     def test_dialogue_anomalies_require_distinct_globally_unique_actual_agent_ids(self) -> None:
@@ -2389,7 +2555,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "# Invalid runs index\n\n"
                 "| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
                 "|---|---|---|---|---|---|---|\n"
-                f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | P1-skill-R1 | {digest} | [record](A001.md) |\n",
+                f"| A001 | P1-skill-R1 | pre-spawn-infrastructure | 2026-07-17T13:00:00+08:00 | none | {digest} | [record](A001.md) |\n",
                 encoding="utf-8",
             )
             self.assertEqual([], validate_campaign(campaign))

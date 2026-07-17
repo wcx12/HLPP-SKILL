@@ -103,6 +103,11 @@ PRE_SPAWN_REASON_CODES = {
     "workspace-setup-failed-before-any-agent",
 }
 ACTUAL_AGENT_ID_PATTERN = re.compile(r"/root(?:/[a-z][a-z0-9_]*)+\Z")
+RESOLUTION_HEADER = (
+    "| resolution_id | anomaly_id | base_raw_id | valid_attempt_id | "
+    "timestamp | hash | link |"
+)
+RESOLUTION_ID_PATTERN = re.compile(r"R\d{3}")
 
 
 def parse_frontmatter(markdown: str) -> dict[str, str]:
@@ -1397,6 +1402,7 @@ def validate_campaign(campaign: Path) -> list[str]:
     raw_event_ids = {fields[1] for fields in event_rows}
     failed_attempt_ordinals: dict[str, list[int]] = {}
     next_dialogue_ordinal: dict[str, int] = {}
+    anomaly_metadata: dict[str, tuple[str, str]] = {}
     campaign_root = campaign.resolve()
     for anomaly_id, raw_id, reason, event_timestamp, retry_id, expected_hash, link in event_rows:
         attempt_identity = _attempt_identity(raw_id)
@@ -1430,6 +1436,7 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(f"anomaly {anomaly_id} invalid Attempt type")
             continue
         is_pre_spawn = attempt_types[0] == "pre-spawn-infrastructure"
+        anomaly_metadata[anomaly_id] = (base_raw_id, attempt_types[0])
         if (reason == "pre-spawn-infrastructure") != is_pre_spawn:
             failures.append(f"anomaly {anomaly_id} reason and Attempt type mismatch")
         current_ordinal = next_dialogue_ordinal.get(base_raw_id, 0)
@@ -1634,6 +1641,135 @@ def validate_campaign(campaign: Path) -> list[str]:
             failures.append(
                 f"{base_raw_id} failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order"
             )
+
+    resolution_directory = campaign / "anomalies" / "resolutions"
+    resolution_index_path = resolution_directory / "index.md"
+    resolution_index = (
+        resolution_index_path.read_text(encoding="utf-8")
+        if resolution_index_path.is_file()
+        else ""
+    )
+    if not resolution_index_path.is_file():
+        failures.append("resolution index missing")
+    if RESOLUTION_HEADER not in resolution_index:
+        failures.append("resolution index missing frozen seven-column header")
+    resolution_table_lines = [
+        line
+        for line in resolution_index.splitlines()
+        if line.strip().startswith("|")
+    ]
+    resolution_rows: list[list[str]] = []
+    for line in resolution_table_lines[2:]:
+        fields = [field.strip() for field in line.strip().strip("|").split("|")]
+        valid_event = (
+            len(fields) == 7
+            and RESOLUTION_ID_PATTERN.fullmatch(fields[0]) is not None
+            and re.fullmatch(r"A\d{3}", fields[1]) is not None
+            and re.fullmatch(r"P[1-6]-(?:baseline|skill)-R[12]", fields[2]) is not None
+            and _attempt_identity(fields[3]) is not None
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[^ ]+", fields[4]) is not None
+            and re.fullmatch(r"[0-9a-f]{64}", fields[5]) is not None
+            and re.fullmatch(r"\[[^\]]+\]\([^)]+\)", fields[6]) is not None
+        )
+        if not valid_event:
+            failures.append("resolution index contains invalid seven-field event row")
+        else:
+            resolution_rows.append(fields)
+
+    expected_resolution_ids = [f"R{index:03d}" for index in range(1, len(resolution_rows) + 1)]
+    actual_resolution_ids = [fields[0] for fields in resolution_rows]
+    if actual_resolution_ids != expected_resolution_ids:
+        failures.append("resolution IDs must be unique contiguous R001..RNNN")
+
+    resolution_anomaly_counts = Counter(fields[1] for fields in resolution_rows)
+    for anomaly_id, count in sorted(resolution_anomaly_counts.items()):
+        if count > 1:
+            failures.append(f"duplicate resolution for anomaly {anomaly_id}")
+
+    resolutions_by_anomaly: dict[str, list[str]] = {}
+    resolution_records: dict[str, dict[str, str]] = {}
+    resolution_root = resolution_directory.resolve()
+    record_pattern = re.compile(
+        r"# (R\d{3})\n\n"
+        r"Event type: dialogue-attempt-resolution\n"
+        r"Resolution ID: (R\d{3})\n"
+        r"Anomaly ID: (A\d{3})\n"
+        r"Base raw ID: (P[1-6]-(?:baseline|skill)-R[12])\n"
+        r"Valid attempt ID: (P[1-6]-(?:baseline|skill)-R[12](?:-retry-\d+)?)\n"
+        r"Raw repo path: (\S+)\n"
+        r"Raw SHA-256: ([0-9a-f]{64})\n"
+        r"Resolution timestamp: (\S+)\n\Z"
+    )
+    for resolution_id, anomaly_id, base_raw_id, valid_attempt_id, timestamp, expected_hash, link in resolution_rows:
+        link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", link)
+        assert link_match is not None
+        target = (resolution_directory / link_match.group(1)).resolve()
+        try:
+            target.relative_to(resolution_root)
+        except ValueError:
+            failures.append(f"resolution {resolution_id} link escapes resolutions directory")
+            continue
+        if not target.is_file():
+            failures.append(f"resolution {resolution_id} link target missing")
+            continue
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
+            failures.append(f"resolution {resolution_id} record hash mismatch")
+        record_match = record_pattern.fullmatch(target.read_text(encoding="utf-8"))
+        if record_match is None:
+            failures.append(f"resolution {resolution_id} record must match exact schema")
+            continue
+        (
+            heading_id,
+            record_resolution_id,
+            record_anomaly_id,
+            record_base_raw_id,
+            record_attempt_id,
+            record_raw_path,
+            record_raw_sha256,
+            record_timestamp,
+        ) = record_match.groups()
+        if heading_id != resolution_id or record_resolution_id != resolution_id:
+            failures.append(f"resolution {resolution_id} record ID mismatch")
+        if record_anomaly_id != anomaly_id:
+            failures.append(f"resolution {resolution_id} anomaly ID mismatch")
+        resolution_records[resolution_id] = {
+            "anomaly_id": record_anomaly_id,
+            "base_raw_id": record_base_raw_id,
+            "valid_attempt_id": record_attempt_id,
+            "raw_repo_path": record_raw_path,
+            "raw_sha256": record_raw_sha256,
+            "record_timestamp": record_timestamp,
+            "index_base_raw_id": base_raw_id,
+            "index_valid_attempt_id": valid_attempt_id,
+            "index_timestamp": timestamp,
+        }
+        resolutions_by_anomaly.setdefault(anomaly_id, []).append(resolution_id)
+        metadata = anomaly_metadata.get(anomaly_id)
+        if metadata is None:
+            failures.append(
+                f"resolution {resolution_id} references missing dialogue anomaly"
+            )
+            continue
+        anomaly_base_raw_id, anomaly_attempt_type = metadata
+        if anomaly_attempt_type == "pre-spawn-infrastructure":
+            failures.append(f"resolution {resolution_id} cannot target pre-spawn anomaly")
+            continue
+        if anomaly_base_raw_id not in raw_attempt_ids:
+            failures.append(
+                f"resolution {resolution_id} is premature without same-base valid raw"
+            )
+
+    for anomaly_id, (base_raw_id, attempt_type) in sorted(anomaly_metadata.items()):
+        resolution_count = len(resolutions_by_anomaly.get(anomaly_id, []))
+        if attempt_type == "dialogue-attempt" and base_raw_id in raw_attempt_ids:
+            if resolution_count != 1:
+                failures.append(
+                    f"dialogue anomaly {anomaly_id} requires exactly one resolution event"
+                )
+        elif resolution_count:
+            if attempt_type == "dialogue-attempt":
+                continue
+            failures.append(f"pre-spawn anomaly {anomaly_id} must not have resolution events")
 
     for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):
         failed_ordinals = failed_attempt_ordinals.get(raw_id, [])
