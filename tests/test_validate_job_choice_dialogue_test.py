@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -871,7 +872,7 @@ def commit_valid_fixture(campaign: Path) -> str:
     return anchor
 
 
-def build_valid_fixture(root: Path) -> Path:
+def _create_valid_fixture(root: Path) -> Path:
     campaign = root / "job-choice-persuasion-dialogue-test"
     for directory in (
         campaign / "personas",
@@ -1054,6 +1055,44 @@ Every role initialization is an exact frozen capture using `[INITIALIZATION_PROM
     return campaign
 
 
+_FIXTURE_TEMPLATE_OWNER: tempfile.TemporaryDirectory[str] | None = None
+_FIXTURE_TEMPLATE_ROOT: Path | None = None
+_FIXTURE_TEMPLATE_BUILDS = 0
+
+
+def fixture_template_build_count() -> int:
+    return _FIXTURE_TEMPLATE_BUILDS
+
+
+def _fixture_template_root() -> Path:
+    global _FIXTURE_TEMPLATE_OWNER
+    global _FIXTURE_TEMPLATE_ROOT
+    global _FIXTURE_TEMPLATE_BUILDS
+    if _FIXTURE_TEMPLATE_ROOT is None:
+        _FIXTURE_TEMPLATE_OWNER = tempfile.TemporaryDirectory(
+            prefix="job-choice-dialogue-fixture-template-",
+            ignore_cleanup_errors=True,
+        )
+        _FIXTURE_TEMPLATE_ROOT = Path(_FIXTURE_TEMPLATE_OWNER.name)
+        _create_valid_fixture(_FIXTURE_TEMPLATE_ROOT)
+        _FIXTURE_TEMPLATE_BUILDS += 1
+    return _FIXTURE_TEMPLATE_ROOT
+
+
+def build_valid_fixture(root: Path) -> Path:
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if any(root.iterdir()):
+        raise ValueError(f"fixture destination must be empty: {root}")
+    shutil.copytree(
+        _fixture_template_root(),
+        root,
+        dirs_exist_ok=True,
+        copy_function=shutil.copy2,
+    )
+    return root / "job-choice-persuasion-dialogue-test"
+
+
 class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_current_live_campaign_is_complete(self) -> None:
         self.assertEqual([], validate_campaign(CAMPAIGN))
@@ -1063,6 +1102,102 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             campaign = build_valid_fixture(Path(temporary_directory))
             self.assertEqual(
                 [], validate_campaign(campaign, legacy_anchor=fixture_anchor(campaign))
+            )
+
+    def test_validation_phase_requires_enum_instance(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            for phase in ("final", "precommit", None, object()):
+                with self.subTest(phase=phase):
+                    with self.assertRaises(TypeError):
+                        validate_campaign(campaign, phase, legacy_anchor=anchor)
+
+    def test_committed_root_attributes_cannot_be_replaced_by_info_attributes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            attributes = repository / ".gitattributes"
+            attributes.unlink()
+            info_attributes = repository / ".git" / "info" / "attributes"
+            info_attributes.write_text(
+                f"{campaign.name}/** text eol=lf\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("committed root .gitattributes" in failure for failure in failures),
+                failures,
+            )
+            self.assertFalse(
+                any("effective attributes" in failure for failure in failures), failures
+            )
+
+    def test_uncommitted_only_root_attributes_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            subprocess.run(
+                ["git", "rm", "-q", "--", ".gitattributes"],
+                cwd=repository,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "remove committed attributes"],
+                cwd=repository,
+                check=True,
+            )
+            (repository / ".gitattributes").write_text(
+                f"{campaign.name}/** text eol=lf\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("committed root .gitattributes" in failure for failure in failures),
+                failures,
+            )
+            self.assertFalse(
+                any("effective attributes" in failure for failure in failures), failures
+            )
+
+    def test_cached_fixture_copies_are_isolated(self) -> None:
+        before = fixture_template_build_count()
+        with (
+            tempfile.TemporaryDirectory() as first_directory,
+            tempfile.TemporaryDirectory() as second_directory,
+        ):
+            first = build_valid_fixture(Path(first_directory))
+            second = build_valid_fixture(Path(second_directory))
+            after = fixture_template_build_count()
+            self.assertLessEqual(after - before, 1)
+            self.assertNotEqual(first.parent.resolve(), second.parent.resolve())
+            self.assertEqual(fixture_anchor(first), fixture_anchor(second))
+            first_report = first / "report.md"
+            second_report = second / "report.md"
+            original = second_report.read_bytes()
+            first_report.write_bytes(b"# mutated only in first copy\n")
+            self.assertEqual(original, second_report.read_bytes())
+            self.assertNotEqual(
+                subprocess.check_output(
+                    ["git", "status", "--porcelain"], cwd=first.parent
+                ),
+                b"",
+            )
+            self.assertEqual(
+                b"",
+                subprocess.check_output(
+                    ["git", "status", "--porcelain"], cwd=second.parent
+                ),
             )
 
     def test_git_anchor_must_exist_and_be_ancestor(self) -> None:

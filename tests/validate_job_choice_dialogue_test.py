@@ -1879,12 +1879,41 @@ def _nul_paths(raw: bytes) -> tuple[str, ...]:
     )
 
 
+def _effective_attributes(
+    repo: GitRepo, relative_paths: tuple[str, ...]
+) -> dict[str, dict[str, str]]:
+    if not relative_paths:
+        return {}
+    raw = repo.bytes(
+        "check-attr", "-z", "text", "eol", "--", *relative_paths
+    )
+    fields = raw.split(b"\0")
+    if fields and fields[-1] == b"":
+        fields.pop()
+    if len(fields) % 3:
+        raise ValueError("git check-attr returned malformed NUL-delimited triples")
+    result: dict[str, dict[str, str]] = {}
+    for index in range(0, len(fields), 3):
+        checked_path, name, value = (
+            field.decode("utf-8", errors="strict")
+            for field in fields[index : index + 3]
+        )
+        if checked_path not in relative_paths:
+            raise ValueError(
+                f"git check-attr returned unexpected path: {checked_path}"
+            )
+        result.setdefault(checked_path, {})[name] = value
+    return result
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
     *,
     legacy_anchor: str = LEGACY_ANCHOR,
 ) -> ValidationResult:
+    if not isinstance(phase, ValidationPhase):
+        raise TypeError("phase must be a ValidationPhase instance")
     campaign = campaign.resolve()
     if not campaign.is_dir():
         return ValidationResult(
@@ -1902,6 +1931,30 @@ def _validate_campaign_state(
     except ValueError:
         return ValidationResult(
             None, (f"campaign path is outside Git worktree: {campaign}",)
+        )
+
+    expected_attribute_rule = f"{campaign_relative}/** text eol=lf"
+    committed_attributes = repo.blob("HEAD", ".gitattributes")
+    try:
+        worktree_attributes = repo.worktree_bytes(".gitattributes")
+    except (OSError, ValueError):
+        worktree_attributes = None
+    committed_attribute_lines: tuple[str, ...] = ()
+    if committed_attributes is not None:
+        try:
+            committed_attribute_lines = tuple(
+                committed_attributes.decode("utf-8", errors="strict").splitlines()
+            )
+        except UnicodeDecodeError:
+            committed_attribute_lines = ()
+    if (
+        expected_attribute_rule not in committed_attribute_lines
+        or worktree_attributes is None
+        or worktree_attributes != committed_attributes
+    ):
+        failures.append(
+            "committed root .gitattributes must contain the exact scoped LF rule "
+            "and match the worktree"
         )
 
     try:
@@ -1935,16 +1988,20 @@ def _validate_campaign_state(
         )
 
     pending = bool(scoped_status or untracked)
-    state = CampaignState.S0 if phase is ValidationPhase.PRECOMMIT and pending else CampaignState.S2
+    state = (
+        CampaignState.S0
+        if phase is ValidationPhase.PRECOMMIT and pending
+        else CampaignState.S2
+    )
     byte_policy_safe = True
-    for relative_path in sorted(set(tracked) | set(untracked)):
-        try:
-            attributes = repo.attributes(relative_path)
-        except (GitCommandError, UnicodeDecodeError, ValueError) as error:
-            failures.append(
-                f"{relative_path}: unable to read effective attributes: {error}"
-            )
-            continue
+    scoped_paths = tuple(sorted(set(tracked) | set(untracked)))
+    try:
+        attributes_by_path = _effective_attributes(repo, scoped_paths)
+    except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+        failures.append(f"unable to read effective campaign attributes: {error}")
+        attributes_by_path = {}
+    for relative_path in scoped_paths:
+        attributes = attributes_by_path.get(relative_path, {})
         if attributes != {"text": "set", "eol": "lf"}:
             failures.append(
                 f"{relative_path}: effective attributes must be text=set,eol=lf"
