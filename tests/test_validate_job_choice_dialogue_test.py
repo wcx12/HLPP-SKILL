@@ -1540,6 +1540,13 @@ def build_valid_fixture(root: Path) -> Path:
 
 
 class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
+    def assert_state_failures_propagated(
+        self, state_failures: list[str], integrated_failures: tuple[str, ...]
+    ) -> None:
+        for failure in state_failures:
+            with self.subTest(propagated_state_failure=failure):
+                self.assertIn(failure, integrated_failures)
+
     def test_current_live_campaign_is_complete(self) -> None:
         self.assertEqual([], validate_campaign(CAMPAIGN))
 
@@ -5289,6 +5296,10 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     legacy_anchor=anchor,
                 )
                 self.assertEqual(CampaignState.S0, integrated.state)
+                if state_failures:
+                    self.assert_state_failures_propagated(
+                        state_failures, integrated.failures
+                    )
 
     def test_s1_requires_complete_pending_r_set_and_cannot_final(self) -> None:
         for scenario in ("complete", "missing", "record-only", "final-gap", "dirty-raw"):
@@ -5357,6 +5368,10 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     campaign, phase, legacy_anchor=anchor
                 )
                 self.assertEqual(CampaignState.S1, integrated.state)
+                if state_failures:
+                    self.assert_state_failures_propagated(
+                        state_failures, integrated.failures
+                    )
 
     def test_s2_requires_committed_resolutions_and_clean_history(self) -> None:
         for scenario in ("clean", "tracked-dirty", "untracked"):
@@ -5422,6 +5437,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         + (campaign / "scratch.md").relative_to(repository).as_posix()
                     )
                     self.assertIn(expected, integrated.failures)
+                    self.assert_state_failures_propagated(
+                        state_failures, integrated.failures
+                    )
 
     def test_zero_r_batch_skips_resolution_commit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -5485,11 +5503,25 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         cwd=repository,
                         check=True,
                     )
-                failures = _validate_campaign_state(
+                repo = GitRepo.discover(campaign)
+                state, state_failures = validator._classify_campaign_state(
+                    repo,
+                    campaign.relative_to(repo.root).as_posix(),
+                    anchor,
+                    ValidationPhase.FINAL,
+                )
+                integrated = _validate_campaign_state(
                     campaign, ValidationPhase.FINAL, legacy_anchor=anchor
-                ).failures
-                matched = any("empty resolution batch commit" in failure for failure in failures)
-                self.assertEqual(rejected, matched, failures)
+                )
+                direct_matched = any(
+                    "empty resolution batch commit" in failure
+                    for failure in state_failures
+                )
+                self.assertEqual(rejected, direct_matched, state_failures)
+                self.assertEqual(state, integrated.state)
+                self.assert_state_failures_propagated(
+                    state_failures, integrated.failures
+                )
 
     def test_bad_provisional_commit1_cannot_remain_reachable(self) -> None:
         for scenario in ("reachable-correction", "pre-share-replacement"):
