@@ -370,6 +370,7 @@ def add_raw_resolution(
     valid_attempt_id: str = "P1-baseline-R1",
     raw_sha256: str | None = None,
     timestamp: str = "2026-07-17T01:00:00+08:00",
+    anomaly_id: str = "A001",
 ) -> tuple[Path, Path]:
     directory = campaign / "anomalies" / "resolutions"
     record = directory / f"{resolution_id}.md"
@@ -379,7 +380,7 @@ def add_raw_resolution(
         f"# {resolution_id}\n\n"
         "Event type: dialogue-attempt-resolution\n"
         f"Resolution ID: {resolution_id}\n"
-        "Anomaly ID: A001\n"
+        f"Anomaly ID: {anomaly_id}\n"
         "Base raw ID: P1-baseline-R1\n"
         f"Valid attempt ID: {valid_attempt_id}\n"
         "Raw repo path: evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md\n"
@@ -390,9 +391,9 @@ def add_raw_resolution(
     )
     index.write_bytes(
         index.read_bytes()
-        + _event_row_bytes("R", resolution_id).replace(
-            b"2026-07-17T10:00:00+08:00", timestamp.encode("utf-8")
-        )
+        + _event_row_bytes("R", resolution_id)
+        .replace(b" A001 ", f" {anomaly_id} ".encode("utf-8"))
+        .replace(b"2026-07-17T10:00:00+08:00", timestamp.encode("utf-8"))
     )
     return record, index
 
@@ -420,6 +421,41 @@ def validate_timestamp_history_fixture(campaign: Path, anchor: str) -> list[str]
         repo,
         campaign.relative_to(repo.root).as_posix(),
         anchor,
+    )
+
+
+def add_state_dialogue_anomaly(
+    campaign: Path,
+    *,
+    anomaly_id: str = "A005",
+    raw_id: str = "P1-baseline-R1",
+) -> tuple[Path, Path]:
+    record = campaign / "anomalies" / f"{anomaly_id}.md"
+    index = campaign / "anomalies" / "index.md"
+    record.write_text(
+        f"# {anomaly_id}\n\nAttempt type: dialogue-attempt\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    index.write_bytes(
+        index.read_bytes()
+        + _event_row_bytes("A", anomaly_id).replace(
+            b"P1-baseline-R1", raw_id.encode("utf-8")
+        )
+    )
+    return record, index
+
+
+def stage_paths(repository: Path, *paths: Path) -> None:
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "--",
+            *(path.relative_to(repository).as_posix() for path in paths),
+        ],
+        cwd=repository,
+        check=True,
     )
 
 
@@ -5184,6 +5220,241 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 any("Git committer timestamp" in failure for failure in failures),
                 failures,
             )
+
+    def test_s0_accepts_pending_raw_and_a_pairs_only(self) -> None:
+        for scenario in (
+            "pending-raw-and-a",
+            "temporary-unresolved-a",
+            "record-without-row",
+            "row-without-record",
+            "r-against-pending-raw",
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                raw.write_bytes(_raw_history_body())
+                record, index = add_state_dialogue_anomaly(campaign)
+                if scenario == "pending-raw-and-a":
+                    stage_paths(repository, raw, record, index)
+                elif scenario == "temporary-unresolved-a":
+                    raw.unlink()
+                    stage_paths(repository, record, index)
+                elif scenario == "record-without-row":
+                    raw.unlink()
+                    index.write_bytes(validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS))
+                    stage_paths(repository, record)
+                elif scenario == "row-without-record":
+                    raw.unlink()
+                    record.unlink()
+                    stage_paths(repository, index)
+                else:
+                    stage_paths(repository, raw, record, index)
+                    resolution, resolution_index = add_raw_resolution(
+                        campaign, raw, anomaly_id="A005"
+                    )
+                    stage_paths(repository, resolution, resolution_index)
+                result = _validate_campaign_state(
+                    campaign,
+                    ValidationPhase.PRECOMMIT,
+                    legacy_anchor=anchor,
+                )
+                self.assertEqual(CampaignState.S0, result.state)
+                if scenario in {"pending-raw-and-a", "temporary-unresolved-a"}:
+                    self.assertFalse(
+                        any("S0 pending" in failure for failure in result.failures),
+                        result.failures,
+                    )
+                elif scenario in {"record-without-row", "row-without-record"}:
+                    self.assertTrue(
+                        any("S0 pending A record/row pairs" in failure for failure in result.failures),
+                        result.failures,
+                    )
+                else:
+                    self.assertTrue(
+                        any("S0 must not contain pending R evidence" in failure for failure in result.failures),
+                        result.failures,
+                    )
+
+    def test_s1_requires_complete_pending_r_set_and_cannot_final(self) -> None:
+        for scenario in ("complete", "missing", "record-only", "final-gap", "dirty-raw"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                raw.write_bytes(_raw_history_body())
+                anomaly, anomaly_index = add_state_dialogue_anomaly(campaign)
+                _legacy_commit(
+                    repository,
+                    "test: record dialogue run batch 1",
+                    raw.relative_to(repository).as_posix(),
+                    anomaly.relative_to(repository).as_posix(),
+                    anomaly_index.relative_to(repository).as_posix(),
+                )
+                resolution, resolution_index = add_raw_resolution(
+                    campaign, raw, anomaly_id="A005"
+                )
+                if scenario == "complete":
+                    stage_paths(repository, resolution, resolution_index)
+                elif scenario == "record-only":
+                    stage_paths(repository, resolution)
+                elif scenario == "dirty-raw":
+                    stage_paths(repository, resolution, resolution_index)
+                    raw.write_bytes(raw.read_bytes() + b"dirty\n")
+                    stage_paths(repository, raw)
+                else:
+                    resolution.unlink()
+                    resolution_index.write_bytes(
+                        b"# Resolution events index\n\n"
+                        b"| resolution_id | anomaly_id | base_raw_id | valid_attempt_id | timestamp | hash | link |\n"
+                        b"|---|---|---|---|---|---|---|\n"
+                    )
+                phase = ValidationPhase.FINAL if scenario == "final-gap" else ValidationPhase.PRECOMMIT
+                result = _validate_campaign_state(campaign, phase, legacy_anchor=anchor)
+                self.assertEqual(CampaignState.S1, result.state)
+                if scenario == "complete":
+                    self.assertFalse(
+                        any("S1 pending R" in failure for failure in result.failures),
+                        result.failures,
+                    )
+                elif scenario == "dirty-raw":
+                    self.assertTrue(
+                        any("pending R requires clean committed raw" in failure for failure in result.failures),
+                        result.failures,
+                    )
+                elif scenario == "final-gap":
+                    self.assertTrue(
+                        any("FINAL requires campaign state S2" in failure for failure in result.failures),
+                        result.failures,
+                    )
+                else:
+                    self.assertTrue(
+                        any("S1 pending R record/row pairs" in failure for failure in result.failures),
+                        result.failures,
+                    )
+
+    def test_s2_requires_committed_resolutions_and_clean_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body())
+            anomaly, anomaly_index = add_state_dialogue_anomaly(campaign)
+            _legacy_commit(
+                repository,
+                "test: record dialogue run batch 1",
+                raw.relative_to(repository).as_posix(),
+                anomaly.relative_to(repository).as_posix(),
+                anomaly_index.relative_to(repository).as_posix(),
+            )
+            resolution, resolution_index = add_raw_resolution(
+                campaign, raw, anomaly_id="A005"
+            )
+            _legacy_commit(
+                repository,
+                "test: resolve dialogue run batch 1",
+                resolution.relative_to(repository).as_posix(),
+                resolution_index.relative_to(repository).as_posix(),
+            )
+            result = _validate_campaign_state(
+                campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+            )
+            self.assertEqual(CampaignState.S2, result.state)
+            self.assertFalse(
+                any("campaign state" in failure for failure in result.failures),
+                result.failures,
+            )
+
+    def test_zero_r_batch_skips_resolution_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body())
+            _legacy_commit(
+                repository,
+                "test: record dialogue run batch 2",
+                raw.relative_to(repository).as_posix(),
+            )
+            result = _validate_campaign_state(
+                campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+            )
+            self.assertEqual(CampaignState.S2, result.state)
+            self.assertFalse(
+                any("campaign state" in failure for failure in result.failures),
+                result.failures,
+            )
+            subjects = _legacy_git(repository, "log", "--format=%s")
+            self.assertNotIn("test: resolve dialogue run batch 2", subjects)
+
+    def test_empty_resolution_batch_commit_is_rejected_without_rejecting_unrelated_empty_commit(
+        self,
+    ) -> None:
+        for subject, mutation, rejected in (
+            ("test: resolve dialogue run batch 3", "empty", True),
+            ("test: resolve dialogue run batch 3", "index-prose-only", True),
+            ("unrelated empty bookkeeping", "empty", False),
+        ):
+            with (
+                self.subTest(subject=subject, mutation=mutation),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                raw.write_bytes(_raw_history_body())
+                _legacy_commit(
+                    repository,
+                    "test: record dialogue run batch 3",
+                    raw.relative_to(repository).as_posix(),
+                )
+                if mutation == "index-prose-only":
+                    resolution_index = campaign / "anomalies" / "resolutions" / "index.md"
+                    resolution_index.write_bytes(
+                        resolution_index.read_bytes() + b"non-event prose\n"
+                    )
+                    _legacy_commit(
+                        repository,
+                        subject,
+                        resolution_index.relative_to(repository).as_posix(),
+                    )
+                else:
+                    subprocess.run(
+                        ["git", "commit", "-q", "--allow-empty", "-m", subject],
+                        cwd=repository,
+                        check=True,
+                    )
+                failures = _validate_campaign_state(
+                    campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+                ).failures
+                matched = any("empty resolution batch commit" in failure for failure in failures)
+                self.assertEqual(rejected, matched, failures)
+
+    def test_bad_provisional_commit1_cannot_remain_reachable(self) -> None:
+        for scenario in ("reachable-correction", "pre-share-replacement"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                activation = _legacy_git(repository, "rev-parse", "HEAD")
+                raw.write_bytes(_raw_history_body(marker="malformed provisional"))
+                _legacy_commit(
+                    repository,
+                    "provisional record dialogue run batch 4",
+                    raw.relative_to(repository).as_posix(),
+                )
+                if scenario == "pre-share-replacement":
+                    subprocess.run(
+                        ["git", "reset", "--hard", "-q", activation],
+                        cwd=repository,
+                        check=True,
+                    )
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(_raw_history_body(marker="correct finalized"))
+                _legacy_commit(
+                    repository,
+                    "test: record dialogue run batch 4",
+                    raw.relative_to(repository).as_posix(),
+                )
+                failures = _validate_campaign_state(
+                    campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+                ).failures
+                matched = any("finalized raw lifetime" in failure for failure in failures)
+                self.assertEqual(scenario == "reachable-correction", matched, failures)
 
 
 if __name__ == "__main__":

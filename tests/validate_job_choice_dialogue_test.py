@@ -3049,6 +3049,229 @@ def _validate_evidence_timestamp_history(
     return failures
 
 
+def _classify_campaign_state(
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+    phase: ValidationPhase,
+) -> tuple[CampaignState, list[str]]:
+    """Classify committed and staged batch evidence as S0, S1, or S2."""
+    failures: list[str] = []
+    anomaly_index = f"{campaign_relative}/anomalies/index.md"
+    resolution_directory = f"{campaign_relative}/anomalies/resolutions"
+    resolution_index = f"{resolution_directory}/index.md"
+    raw_directory = f"{campaign_relative}/transcripts/raw"
+
+    def index_blob(path: str) -> bytes | None:
+        try:
+            return repo.index_blob(path)
+        except GitCommandError:
+            return None
+
+    def worktree_blob(path: str) -> bytes | None:
+        try:
+            return repo.worktree_bytes(path)
+        except (OSError, ValueError):
+            return None
+
+    def table_rows(blob: bytes | None, prefix: str) -> dict[str, list[str]]:
+        rows: dict[str, list[str]] = {}
+        if blob is None:
+            return rows
+        for line in blob.splitlines():
+            if not line.startswith(f"| {prefix}".encode("utf-8")):
+                continue
+            fields = [
+                field.strip()
+                for field in line.decode("utf-8", errors="strict")
+                .strip()
+                .strip("|")
+                .split("|")
+            ]
+            if fields:
+                rows[fields[0]] = fields
+        return rows
+
+    head_anomaly_rows = table_rows(repo.blob("HEAD", anomaly_index), "A")
+    index_anomaly_rows = table_rows(index_blob(anomaly_index), "A")
+    head_resolution_rows = table_rows(repo.blob("HEAD", resolution_index), "R")
+    index_resolution_rows = table_rows(index_blob(resolution_index), "R")
+    pending_a_rows = set(index_anomaly_rows) - set(head_anomaly_rows)
+    pending_r_rows = set(index_resolution_rows) - set(head_resolution_rows)
+
+    added_paths = set(
+        _nul_paths(
+            repo.bytes(
+                "diff",
+                "--cached",
+                "--name-only",
+                "--diff-filter=A",
+                "-z",
+                "--",
+                campaign_relative,
+            )
+        )
+    )
+    pending_a_records = {
+        match.group(1)
+        for path in added_paths
+        if (
+            match := re.fullmatch(
+                rf"{re.escape(campaign_relative)}/anomalies/(A\d{{3}})\.md",
+                path,
+            )
+        )
+    }
+    pending_r_records = {
+        match.group(1)
+        for path in added_paths
+        if (
+            match := re.fullmatch(
+                rf"{re.escape(resolution_directory)}/(R\d{{3}})\.md",
+                path,
+            )
+        )
+    }
+    pending_raws = {
+        match.group(1)
+        for path in added_paths
+        if (
+            match := re.fullmatch(
+                rf"{re.escape(raw_directory)}/(P[1-6]-(?:baseline|skill)-R[12])\.md",
+                path,
+            )
+        )
+    }
+
+    committed_dialogue: dict[str, str] = {}
+    for anomaly_id, fields in head_anomaly_rows.items():
+        if len(fields) != 7:
+            continue
+        record_path = f"{campaign_relative}/anomalies/{anomaly_id}.md"
+        record = repo.blob("HEAD", record_path)
+        if record is None or re.search(
+            rb"(?m)^Attempt type: dialogue-attempt$", record
+        ) is None:
+            continue
+        identity = _attempt_identity(fields[1])
+        if identity is not None:
+            committed_dialogue[anomaly_id] = identity[0]
+
+    committed_resolution_anomalies = {
+        fields[1]
+        for fields in head_resolution_rows.values()
+        if len(fields) == 7
+    }
+    required_unresolved = {
+        anomaly_id
+        for anomaly_id, raw_id in committed_dialogue.items()
+        if anomaly_id not in committed_resolution_anomalies
+        and repo.blob("HEAD", f"{raw_directory}/{raw_id}.md") is not None
+    }
+
+    if pending_raws or pending_a_rows or pending_a_records:
+        state = CampaignState.S0
+    elif required_unresolved:
+        state = CampaignState.S1
+    else:
+        scoped_status = repo.bytes(
+            "status", "--porcelain=v1", "-z", "--", campaign_relative
+        )
+        state = CampaignState.S0 if scoped_status else CampaignState.S2
+
+    if state is CampaignState.S0:
+        if pending_a_rows != pending_a_records:
+            failures.append(
+                "S0 pending A record/row pairs must be complete and exact"
+            )
+        if pending_r_rows or pending_r_records:
+            failures.append("S0 must not contain pending R evidence")
+
+    if state is CampaignState.S1:
+        pending_r_anomalies = {
+            fields[1]
+            for resolution_id, fields in index_resolution_rows.items()
+            if resolution_id in pending_r_rows and len(fields) == 7
+        }
+        if (
+            pending_r_rows != pending_r_records
+            or pending_r_anomalies != required_unresolved
+            or len(pending_r_rows) != len(required_unresolved)
+        ):
+            failures.append(
+                "S1 pending R record/row pairs must exactly resolve every required anomaly"
+            )
+        for resolution_id in sorted(pending_r_records):
+            path = f"{resolution_directory}/{resolution_id}.md"
+            record = index_blob(path)
+            if record is None:
+                continue
+            match = re.search(
+                rb"(?m)^Base raw ID: (P[1-6]-(?:baseline|skill)-R[12])$",
+                record,
+            )
+            if match is None:
+                continue
+            raw_id = match.group(1).decode("ascii")
+            raw_path = f"{raw_directory}/{raw_id}.md"
+            committed = repo.blob("HEAD", raw_path)
+            if (
+                committed is None
+                or index_blob(raw_path) != committed
+                or worktree_blob(raw_path) != committed
+            ):
+                failures.append(
+                    f"pending R requires clean committed raw: {resolution_id}"
+                )
+
+    if phase is ValidationPhase.FINAL and state is not CampaignState.S2:
+        failures.append(f"FINAL requires campaign state S2, found {state.value}")
+
+    for commit in repo.ancestry_commits(legacy_anchor)[1:]:
+        subject = repo.text("show", "-s", "--format=%s", commit)
+        match = re.fullmatch(r"test: resolve dialogue run batch ([1-6])", subject)
+        if match is None:
+            continue
+        parents = repo.text("show", "-s", "--format=%P", commit).split()
+        if not parents:
+            continue
+        parent = parents[0]
+        expected_parent = f"test: record dialogue run batch {match.group(1)}"
+        if repo.text("show", "-s", "--format=%s", parent) != expected_parent:
+            continue
+        tree_unchanged = repo.text("show", "-s", "--format=%T", commit) == repo.text(
+            "show", "-s", "--format=%T", parent
+        )
+        changed_paths = set(
+            _nul_paths(
+                repo.bytes(
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-only",
+                    "-r",
+                    "-z",
+                    parent,
+                    commit,
+                )
+            )
+        )
+        adds_r_record = any(
+            re.fullmatch(
+                rf"{re.escape(resolution_directory)}/R\d{{3}}\.md", path
+            )
+            is not None
+            and repo.blob(parent, path) is None
+            and repo.blob(commit, path) is not None
+            for path in changed_paths
+        )
+        parent_r_rows = table_rows(repo.blob(parent, resolution_index), "R")
+        commit_r_rows = table_rows(repo.blob(commit, resolution_index), "R")
+        adds_r_index_row = bool(set(commit_r_rows) - set(parent_r_rows))
+        if tree_unchanged or not (adds_r_record or adds_r_index_row):
+            failures.append(f"empty resolution batch commit is forbidden: {commit}")
+    return state, failures
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
@@ -3133,6 +3356,7 @@ def _validate_campaign_state(
         )
 
     anchor_is_valid = False
+    state: CampaignState | None = None
     try:
         anchor_is_valid = repo.is_ancestor(legacy_anchor)
         if not anchor_is_valid:
@@ -3220,6 +3444,16 @@ def _validate_campaign_state(
             failures.append(
                 f"unable to validate root .gitattributes history: {error}"
             )
+        try:
+            state, state_failures = _classify_campaign_state(
+                repo,
+                campaign_relative,
+                legacy_anchor,
+                phase,
+            )
+            failures.extend(state_failures)
+        except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
+            failures.append(f"unable to classify campaign state: {error}")
 
     try:
         tracked = _nul_paths(
@@ -3254,12 +3488,6 @@ def _validate_campaign_state(
             None, tuple(failures + [f"unable to inspect campaign Git state: {error}"])
         )
 
-    pending = bool(scoped_status or untracked)
-    state = (
-        CampaignState.S0
-        if phase is ValidationPhase.PRECOMMIT and pending
-        else CampaignState.S2
-    )
     byte_policy_safe = True
     scoped_paths = tuple(sorted(set(tracked) | set(untracked)))
     try:
