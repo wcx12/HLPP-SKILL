@@ -1094,6 +1094,10 @@ def _p4_execution_leak_markers() -> tuple[str, ...]:
             "authority_withdrawal",
             "private_restatement",
             "first_agreement_not_decision",
+            "complete_gate_round",
+            "complete_gate_evidence",
+            "candidate_protected_disclosure",
+            "execution_meta_disclosure",
         )
     )
     return tuple(dict.fromkeys(markers))
@@ -1117,19 +1121,9 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
                 return True
         return False
 
-    fixture_markers = tuple(
-        marker
-        for marker in markers
-        if marker
-        not in {
-            "authority_withdrawal",
-            "private_restatement",
-            "first_agreement_not_decision",
-        }
-    )
     fixture_marker_tokens = tuple(
         tuple(re.findall(r"\w+", marker.casefold(), re.UNICODE))
-        for marker in fixture_markers
+        for marker in markers
     )
 
     def fixture_leaked(text: str) -> bool:
@@ -1233,18 +1227,11 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
                 )
                 for pattern in provenance_patterns:
                     for provenance in re.finditer(pattern, run_audit):
-                        body = provenance.group(1)
                         body_start = audit_match.start(1) + provenance.start(1)
-                        offset = 0
-                        while True:
-                            opener_at = body.find(P4_SURFACE_OPENER, offset)
-                            if opener_at < 0:
-                                break
-                            mask_span(
-                                body_start + opener_at,
-                                body_start + opener_at + len(P4_SURFACE_OPENER),
-                            )
-                            offset = opener_at + len(P4_SURFACE_OPENER)
+                        mask_span(
+                            body_start,
+                            body_start + len(provenance.group(1)),
+                        )
 
         return "".join(
             " " if is_masked else character

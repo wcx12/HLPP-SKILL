@@ -6752,6 +6752,56 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 failures,
             )
 
+    def test_p4_gate_markers_are_scoped_to_validated_audit_spans(self) -> None:
+        gate_markers = (
+            "authority_withdrawal",
+            "private_restatement",
+            "first_agreement_not_decision",
+            "complete_gate_round",
+            "complete_gate_evidence",
+            "candidate_protected_disclosure",
+            "execution_meta_disclosure",
+        )
+        self.assertLessEqual(
+            set(gate_markers), set(validator._p4_execution_leak_markers())
+        )
+        placements = {
+            "after-frontmatter": lambda text, marker: text.replace(
+                "\n---\n# P4-baseline-R1",
+                f"\n---\n{marker}\n# P4-baseline-R1",
+                1,
+            ),
+            "unknown-section": lambda text, marker: text.replace(
+                "\n\n## Terminal Evidence",
+                f"\n\n## Unexpected Audit Notes\n\n{marker}\n\n## Terminal Evidence",
+                1,
+            ),
+        }
+        for marker in gate_markers:
+            for placement, mutate in placements.items():
+                with (
+                    self.subTest(marker=marker, placement=placement),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    campaign = build_valid_fixture(Path(directory))
+                    path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+                    for other in (campaign / "transcripts" / "raw").glob("*.md"):
+                        if other != path:
+                            other.unlink()
+                    for projection in (campaign / "personas" / "judge").glob("*.md"):
+                        projection.unlink()
+                    for projection in (campaign / "transcripts" / "anonymized").glob("*.md"):
+                        projection.unlink()
+                    original = path.read_text(encoding="utf-8")
+                    mutated = mutate(original, marker)
+                    self.assertNotEqual(original, mutated)
+                    path.write_text(mutated, encoding="utf-8", newline="\n")
+                    failures = validator._p4_execution_leakage_failures(campaign)
+                    self.assertTrue(
+                        any("P4 execution leakage" in failure for failure in failures),
+                        failures,
+                    )
+
     def test_malformed_p4_gate_final_returns_failure_not_exception(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             campaign = build_valid_fixture(Path(directory))
