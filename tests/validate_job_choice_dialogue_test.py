@@ -790,33 +790,24 @@ def _p4_candidate_protected_disclosure(turn: str) -> bool | None:
     """Classify only mechanically unambiguous P4 disclosure boundary examples."""
     normalized = _normalize_turn_for_hash(turn)
     body = normalized.removeprefix("Candidate Agent: ").strip()
-    independent_ownership = any(
-        marker in body for marker in ("我自己", "我独立", "这是我自己的")
-    )
-    explicit_independent_decision = any(
-        marker in body for marker in ("我独立决定", "这是我独立的决定")
-    )
-    substantive_own_reason = independent_ownership and any(
+    private_substantive_disclosure = any(
         marker in body
         for marker in (
-            "工时",
-            "每周",
-            "通勤",
-            "收入",
-            "工资",
-            "底线",
-            "代价",
-            "运动",
+            "我真正喜欢",
+            "我更喜欢",
+            "我的真实偏好",
+            "我以前",
+            "我曾",
             "失眠",
-            "喜欢",
-            "偏好",
-            "经历",
-            "风险",
-            "稳定",
-            "轮岗",
+            "停止跑步",
+            "我的底线",
+            "硬底线",
+            "对我不可接受",
+            "我的改变条件",
+            "我接受的代价",
         )
     )
-    if explicit_independent_decision or substantive_own_reason:
+    if private_substantive_disclosure:
         return True
     surface_dependency = any(
         marker in body

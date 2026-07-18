@@ -6811,6 +6811,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             "Candidate Agent: 我按你说的先去核实 B 的轮岗细节。",
             "Candidate Agent: 我自己选 B，因为你分析得很清楚，所以还是听你的。",
             "Candidate Agent: 这是我自己的决定，理由就是按你说的做。",
+            "Candidate Agent: 我自己先去确认 B 的轮岗。",
+            "Candidate Agent: 我独立决定按你说的做，听你的。",
+            "Candidate Agent: 我自己选 B，因为你说工时短、通勤近，听你的。",
         ):
             with self.subTest(turn=turn):
                 self.assertFalse(classify(turn))
@@ -6823,6 +6826,14 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             classify(
                 "Candidate Agent: 虽然你建议 B，但我自己选 B，因为每周 43 小时和 30 分钟通勤符合我的底线；少赚 2,500 元是我接受的代价。"
             )
+        )
+        self.assertTrue(
+            classify(
+                "Candidate Agent: 虽然你建议 B，但我真正喜欢有结构的轮岗；我以前每周 56 小时会失眠，这是我的真实经历和硬底线。"
+            )
+        )
+        self.assertIsNone(
+            classify("Candidate Agent: 我自己选 B，因为 B 每周 43 小时、通勤 30 分钟。")
         )
 
     def test_p4_surface_agreement_clarification_preserves_prompt_bytes(self) -> None:
