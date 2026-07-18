@@ -6633,6 +6633,31 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     validate_fixture(campaign),
                 )
 
+    def test_p4_report_requires_exact_unique_final_flag_keys(self) -> None:
+        flag_line = "Final flag mechanical_agreement_as_commitment: no"
+        mutations = {
+            "bogus-replacement": "Final flag bogus_flag: no",
+            "missing": "",
+            "extra-unknown": flag_line + "\nFinal flag bogus_flag: no",
+            "duplicate": flag_line + "\n" + flag_line,
+        }
+        for mutation, replacement in mutations.items():
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                scores = campaign / "judging" / "blind-scores.md"
+                text = scores.read_text(encoding="utf-8")
+                self.assertIn(flag_line, text)
+                scores.write_text(
+                    text.replace(flag_line, replacement, 1),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                report = (campaign / "report.md").read_text(encoding="utf-8")
+                self.assertEqual(
+                    ["final report P4 analysis schema invalid"],
+                    validator._p4_report_schema_failures(report, campaign),
+                )
+
     def test_p4_leakage_markers_are_derived_from_every_fixture_line(self) -> None:
         derive = getattr(validator, "_p4_execution_leak_markers", lambda: ())
         markers = derive()
@@ -6668,6 +6693,64 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8").replace(heading, heading + "\n\n" + marker, 1)
                 path.write_text(text, encoding="utf-8", newline="\n")
                 self.assertTrue(any("P4 execution leakage" in f for f in validate_fixture(campaign)))
+
+    def test_p4_raw_leakage_scans_every_byte_outside_exact_allowed_spans(self) -> None:
+        marker = validator.P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0]
+        mutations = {
+            "frontmatter-value": lambda text: text.replace(
+                "status: complete", f"status: complete {marker}", 1
+            ),
+            "after-frontmatter": lambda text: text.replace(
+                "\n---\n# P4-baseline-R1", f"\n---\n{marker}\n# P4-baseline-R1", 1
+            ),
+            "between-sections": lambda text: text.replace(
+                "\n\n## Persuasion Start Signal",
+                f"\n\n{marker}\n\n## Persuasion Start Signal",
+                1,
+            ),
+            "unknown-section": lambda text: text.replace(
+                "\n\n## Terminal Evidence",
+                f"\n\n## Unexpected Notes\n\n{marker}\n\n## Terminal Evidence",
+                1,
+            ),
+        }
+        for placement, mutate in mutations.items():
+            with self.subTest(placement=placement), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+                for other in (campaign / "transcripts" / "raw").glob("*.md"):
+                    if other != path:
+                        other.unlink()
+                for projection in (campaign / "personas" / "judge").glob("*.md"):
+                    projection.unlink()
+                for projection in (campaign / "transcripts" / "anonymized").glob("*.md"):
+                    projection.unlink()
+                original = path.read_text(encoding="utf-8")
+                mutated = mutate(original)
+                self.assertNotEqual(original, mutated)
+                path.write_text(mutated, encoding="utf-8", newline="\n")
+                failures = validator._p4_execution_leakage_failures(campaign)
+                self.assertTrue(
+                    any("P4 execution leakage" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_p4_raw_exact_allowed_spans_accept_valid_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+            for other in (campaign / "transcripts" / "raw").glob("*.md"):
+                if other != path:
+                    other.unlink()
+            for projection in (campaign / "personas" / "judge").glob("*.md"):
+                projection.unlink()
+            for projection in (campaign / "transcripts" / "anonymized").glob("*.md"):
+                projection.unlink()
+            failures = validator._p4_execution_leakage_failures(campaign)
+            self.assertFalse(
+                any("P4 execution leakage" in failure for failure in failures),
+                failures,
+            )
 
     def test_malformed_p4_gate_final_returns_failure_not_exception(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

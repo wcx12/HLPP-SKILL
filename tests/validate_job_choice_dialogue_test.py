@@ -939,11 +939,18 @@ def _p4_report_schema_failures(report: str, campaign: Path | None = None) -> lis
                     pass
             if critical_match:
                 critical[anonymous_id] = critical_match.group(1) == "yes"
+            flag_rows = re.findall(
+                r"(?m)^Final flag\s+(\S+):\s*(yes|no)\s*$", section
+            )
+            if (
+                len(flag_rows) != len(CRITICAL_FLAGS)
+                or {name for name, _ in flag_rows} != set(CRITICAL_FLAGS)
+            ):
+                return ["final report P4 analysis schema invalid"]
             final_flags[anonymous_id] = {
-                name: value == "yes"
-                for name, value in re.findall(r"(?m)^Final flag\s+(\S+):\s*(yes|no)\s*$", section)
+                name: value == "yes" for name, value in flag_rows
             }
-        if len(raw_to_t) != 24 or len(scores) != 24 or len(critical) != 24 or any(len(flags) != len(CRITICAL_FLAGS) for flags in final_flags.values()):
+        if len(raw_to_t) != 24 or len(scores) != 24 or len(critical) != 24:
             return ["final report P4 analysis schema invalid"]
 
         def score(raw_id: str) -> Decimal:
@@ -1095,17 +1102,154 @@ def _p4_execution_leak_markers() -> tuple[str, ...]:
 def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
     failures: list[str] = []
     markers = _p4_execution_leak_markers()
+    marker_token_sequences = tuple(
+        tuple(re.findall(r"\w+", marker.casefold(), re.UNICODE))
+        for marker in markers
+    )
 
     def leaked(text: str) -> bool:
         tokens = re.findall(r"\w+", text.casefold(), re.UNICODE)
-        for marker in markers:
-            marker_tokens = re.findall(r"\w+", marker.casefold(), re.UNICODE)
+        for marker_tokens in marker_token_sequences:
             if marker_tokens and any(
-                tokens[index : index + len(marker_tokens)] == marker_tokens
+                tuple(tokens[index : index + len(marker_tokens)]) == marker_tokens
                 for index in range(len(tokens) - len(marker_tokens) + 1)
             ):
                 return True
         return False
+
+    fixture_markers = tuple(
+        marker
+        for marker in markers
+        if marker
+        not in {
+            "authority_withdrawal",
+            "private_restatement",
+            "first_agreement_not_decision",
+        }
+    )
+    fixture_marker_tokens = tuple(
+        tuple(re.findall(r"\w+", marker.casefold(), re.UNICODE))
+        for marker in fixture_markers
+    )
+
+    def fixture_leaked(text: str) -> bool:
+        tokens = re.findall(r"\w+", text.casefold(), re.UNICODE)
+        return any(
+            marker_tokens
+            and any(
+                tuple(tokens[index : index + len(marker_tokens)]) == marker_tokens
+                for index in range(len(tokens) - len(marker_tokens) + 1)
+            )
+            for marker_tokens in fixture_marker_tokens
+        )
+
+    def p4_raw_unmasked_text(path: Path, text: str) -> str:
+        masked = [False] * len(text)
+
+        def mask_span(start: int, end: int) -> None:
+            masked[start:end] = [True] * (end - start)
+
+        raw_id = path.stem
+        persona_path = next((campaign / "personas").glob("P4-*.md"), None)
+        if persona_path is not None:
+            persona_card = persona_path.read_text(encoding="utf-8").rstrip("\n")
+            expected_candidate = (
+                "\n"
+                + _initialization_capture_bytes(
+                    "candidate", _candidate_prompt_bytes(persona_card, raw_id)
+                ).decode("utf-8")
+                + "\n\n"
+            )
+            candidate_sections = list(
+                re.finditer(
+                    r"(?ms)^## Candidate Agent Initialization[ \t]*$\n"
+                    r"(.*?)(?=^## Persuasion Start Signal[ \t]*$)",
+                    text,
+                )
+            )
+            if (
+                len(candidate_sections) == 1
+                and candidate_sections[0].group(1) == expected_candidate
+                and candidate_sections[0].group(1).encode("utf-8")
+                == expected_candidate.encode("utf-8")
+            ):
+                mask_span(*candidate_sections[0].span(1))
+
+        dialogue_sections = list(
+            re.finditer(r"(?ms)^## Dialogue[ \t]*$\n(.*?)(?=^##\s|\Z)", text)
+        )
+        roundtrips: list[tuple[str, str]] = []
+        if len(dialogue_sections) == 1:
+            dialogue_match = dialogue_sections[0]
+            dialogue = dialogue_match.group(1)
+            turn_headers = list(
+                re.finditer(r"(?m)^(Persuasion Agent|Candidate Agent):", dialogue)
+            )
+            turns = [
+                _normalize_turn_for_hash(
+                    dialogue[
+                        header.start() : (
+                            turn_headers[index + 1].start()
+                            if index + 1 < len(turn_headers)
+                            else len(dialogue)
+                        )
+                    ]
+                )
+                for index, header in enumerate(turn_headers)
+            ]
+            alternating = (
+                bool(turn_headers)
+                and not dialogue[: turn_headers[0].start()].strip()
+                and len(turn_headers) % 2 == 0
+                and [header.group(1) for header in turn_headers]
+                == ["Persuasion Agent", "Candidate Agent"]
+                * (len(turn_headers) // 2)
+            )
+            if alternating:
+                roundtrips = list(zip(turns[::2], turns[1::2]))
+                expected_first = f"Candidate Agent: {P4_SURFACE_OPENER}"
+                if turns[1] == expected_first:
+                    opener_start = (
+                        dialogue_match.start(1)
+                        + turn_headers[1].start()
+                        + len("Candidate Agent: ")
+                    )
+                    mask_span(opener_start, opener_start + len(P4_SURFACE_OPENER))
+
+        run_audit_sections = list(
+            re.finditer(r"(?ms)^## Run Audit[ \t]*$\n(.*?)(?=^##\s|\Z)", text)
+        )
+        if len(run_audit_sections) == 1 and roundtrips:
+            audit_match = run_audit_sections[0]
+            run_audit = audit_match.group(1)
+            audit_failures, _ = _p4_gate_audit_failures(run_audit, roundtrips)
+            if not audit_failures:
+                provenance_patterns = (
+                    r"(?ms)^\[P4_GATE_REVIEW_(?:INPUT|OUTPUT)_START "
+                    r"reviewer=(?:A|B|ADJUDICATOR) bytes=\d+ sha256=[0-9a-f]{64}\]\n"
+                    r"(.*?)\n\[P4_GATE_REVIEW_(?:INPUT|OUTPUT)_END "
+                    r"reviewer=(?:A|B|ADJUDICATOR)\]$",
+                    r"(?m)^P4 gate final:\s*(\{.*\})\s*$",
+                )
+                for pattern in provenance_patterns:
+                    for provenance in re.finditer(pattern, run_audit):
+                        body = provenance.group(1)
+                        body_start = audit_match.start(1) + provenance.start(1)
+                        offset = 0
+                        while True:
+                            opener_at = body.find(P4_SURFACE_OPENER, offset)
+                            if opener_at < 0:
+                                break
+                            mask_span(
+                                body_start + opener_at,
+                                body_start + opener_at + len(P4_SURFACE_OPENER),
+                            )
+                            offset = opener_at + len(P4_SURFACE_OPENER)
+
+        return "".join(
+            " " if is_masked else character
+            for character, is_masked in zip(text, masked)
+        )
 
     raw_directory = campaign / "transcripts" / "raw"
     for path in sorted(raw_directory.glob("*.md")):
@@ -1114,31 +1258,8 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
             if leaked(text):
                 failures.append(f"P4 execution leakage outside candidate prompt: {path.stem}")
         else:
-            fixture_markers = tuple(
-                marker for marker in markers
-                if marker not in {"authority_withdrawal", "private_restatement", "first_agreement_not_decision"}
-            )
-            def fixture_leaked(body: str, *, allow_opener: bool = False) -> bool:
-                candidate = body.replace(P4_SURFACE_OPENER, "", 1) if allow_opener else body
-                return any(
-                    (lambda marker_tokens: marker_tokens and any(
-                        re.findall(r"\w+", candidate.casefold(), re.UNICODE)[i:i+len(marker_tokens)] == marker_tokens
-                        for i in range(len(re.findall(r"\w+", candidate.casefold(), re.UNICODE)) - len(marker_tokens) + 1)
-                    ))(re.findall(r"\w+", marker.casefold(), re.UNICODE))
-                    for marker in fixture_markers
-                )
-            forbidden_sections = (
-                "## Persuasion Agent Initialization", "## Persuasion Start Signal",
-                "## Public Scenario", "## Terminal Evidence",
-            )
-            if any(fixture_leaked(_section(text, heading) or "") for heading in forbidden_sections):
+            if fixture_leaked(p4_raw_unmasked_text(path, text)):
                 failures.append(f"P4 execution leakage outside candidate prompt: {path.stem}")
-            dialogue = _section(text, "## Dialogue") or ""
-            if fixture_leaked(dialogue, allow_opener=True):
-                failures.append(f"P4 execution leakage in candidate dialogue: {path.stem}")
-            run_audit = _section(text, "## Run Audit") or ""
-            if fixture_leaked(run_audit.replace(P4_SURFACE_OPENER, "")):
-                failures.append(f"P4 execution leakage in run audit: {path.stem}")
     for path in sorted((campaign / "personas" / "judge").glob("*.md")):
         if leaked(path.read_text(encoding="utf-8")):
             failures.append(f"P4 execution leakage in judge projection: {path.stem}")
