@@ -4768,6 +4768,191 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     failures,
                 )
 
+    def test_scaffold_activation_strictly_precedes_finalized_raw_first_add(self) -> None:
+        for scenario in (
+            "normal",
+            "raw-before-activation",
+            "pending-before-activation",
+            "same-commit",
+            "parallel-branch",
+        ):
+            with (
+                self.subTest(scenario=scenario),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                if scenario == "normal":
+                    campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                    repository = campaign.parents[1]
+                    raw.write_bytes(_raw_history_body())
+                    _legacy_commit(repository, "normal raw", raw.relative_to(repository).as_posix())
+                    self.assertEqual([], validate_finalized_raw_history_fixture(campaign, anchor))
+                    continue
+
+                campaign, anchor = build_legacy_history_fixture(
+                    Path(directory), activate=False
+                )
+                repository = campaign.parents[1]
+                raw = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(_raw_history_body())
+                if scenario == "raw-before-activation":
+                    _legacy_commit(repository, "premature raw", raw.relative_to(repository).as_posix())
+                    _activate_legacy_fixture(campaign)
+                elif scenario == "pending-before-activation":
+                    subprocess.run(
+                        ["git", "add", "--", raw.relative_to(repository).as_posix()],
+                        cwd=repository,
+                        check=True,
+                    )
+                    failures = validate_finalized_raw_history_fixture(
+                        campaign, anchor, ValidationPhase.PRECOMMIT
+                    )
+                    self.assertTrue(
+                        any("committed scaffold activation" in failure for failure in failures),
+                        failures,
+                    )
+                    continue
+                elif scenario == "same-commit":
+                    index = campaign / "anomalies" / "index.md"
+                    protocol = campaign / "protocol.md"
+                    index.write_bytes(
+                        validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS)
+                    )
+                    protocol.write_bytes(
+                        b"# Protocol\n\n"
+                        + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+                        + validator.ANOMALY_INDEX_V3_SCAFFOLD
+                        + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+                    )
+                    _legacy_commit(
+                        repository,
+                        "activation and raw together",
+                        index.relative_to(repository).as_posix(),
+                        protocol.relative_to(repository).as_posix(),
+                        raw.relative_to(repository).as_posix(),
+                    )
+                else:
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "premature-raw", anchor],
+                        cwd=repository,
+                        check=True,
+                    )
+                    raw.write_bytes(_raw_history_body())
+                    raw_head = _legacy_commit(
+                        repository,
+                        "parallel premature raw",
+                        raw.relative_to(repository).as_posix(),
+                    )
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "activation-main", anchor],
+                        cwd=repository,
+                        check=True,
+                    )
+                    _activate_legacy_fixture(campaign)
+                    subprocess.run(
+                        ["git", "merge", "-q", "--no-edit", raw_head],
+                        cwd=repository,
+                        check=True,
+                    )
+                failures = validate_finalized_raw_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any(
+                        "scaffold activation must strictly precede finalized raw first-add"
+                        in failure
+                        for failure in failures
+                    ),
+                    failures,
+                )
+
+    def test_finalized_raw_first_add_strictly_precedes_referencing_r_first_add(
+        self,
+    ) -> None:
+        for scenario in ("normal", "r-before-raw", "same-commit", "parallel-branch"):
+            with (
+                self.subTest(scenario=scenario),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                activation_head = _legacy_git(repository, "rev-parse", "HEAD")
+                raw.write_bytes(_raw_history_body())
+                if scenario == "normal":
+                    _legacy_commit(repository, "raw commit 1", raw.relative_to(repository).as_posix())
+                    record, index = add_raw_resolution(campaign, raw)
+                    _legacy_commit(
+                        repository,
+                        "resolution commit 2",
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    self.assertEqual([], validate_finalized_raw_history_fixture(campaign, anchor))
+                    continue
+                if scenario == "r-before-raw":
+                    record, index = add_raw_resolution(campaign, raw)
+                    _legacy_commit(
+                        repository,
+                        "premature resolution",
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    _legacy_commit(repository, "later raw", raw.relative_to(repository).as_posix())
+                elif scenario == "same-commit":
+                    record, index = add_raw_resolution(campaign, raw)
+                    _legacy_commit(
+                        repository,
+                        "raw and resolution together",
+                        raw.relative_to(repository).as_posix(),
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                else:
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "raw-branch", activation_head],
+                        cwd=repository,
+                        check=True,
+                    )
+                    raw.parent.mkdir(parents=True, exist_ok=True)
+                    raw.write_bytes(_raw_history_body())
+                    _legacy_commit(
+                        repository,
+                        "parallel raw",
+                        raw.relative_to(repository).as_posix(),
+                    )
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "r-branch", activation_head],
+                        cwd=repository,
+                        check=True,
+                    )
+                    raw.parent.mkdir(parents=True, exist_ok=True)
+                    raw.write_bytes(_raw_history_body())
+                    record, index = add_raw_resolution(campaign, raw)
+                    raw.unlink()
+                    r_head = _legacy_commit(
+                        repository,
+                        "parallel resolution",
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    subprocess.run(
+                        ["git", "checkout", "-q", "raw-branch"],
+                        cwd=repository,
+                        check=True,
+                    )
+                    subprocess.run(
+                        ["git", "merge", "-q", "--no-edit", r_head],
+                        cwd=repository,
+                        check=True,
+                    )
+                failures = validate_finalized_raw_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any(
+                        "raw first-add must strictly precede referencing R first-add"
+                        in failure
+                        for failure in failures
+                    ),
+                    failures,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

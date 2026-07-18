@@ -2676,6 +2676,16 @@ def _validate_finalized_raw_history(
         oid = trees[commit].get(path)
         return object_blob(oid) if oid is not None else None
 
+    activation_versions = {
+        commit: committed_blob(commit, anomaly_index) for commit in commits
+    }
+    activation_candidates = _scaffold_activation_candidates(
+        repo, commits, activation_versions
+    )
+    activation = (
+        activation_candidates[0] if len(activation_candidates) == 1 else None
+    )
+
     raw_directory = f"{campaign_relative}/transcripts/raw"
     finalized: dict[str, tuple[str, bytes, str]] = {}
     for raw_id in sorted(expected_raw_ids()):
@@ -2700,6 +2710,14 @@ def _validate_finalized_raw_history(
                 and cached is not None
                 and worktree == cached
             )
+            if pending and (
+                activation is None
+                or not repo.is_ancestor(activation, commits[-1])
+            ):
+                failures.append(
+                    f"{raw_id} pending raw requires committed scaffold activation ancestor of HEAD"
+                )
+                continue
             if not pending and (
                 versions[legacy_anchor] is not None
                 or cached is not None
@@ -2728,6 +2746,14 @@ def _validate_finalized_raw_history(
         first_add = additions[0]
         first_blob = versions[first_add]
         assert first_blob is not None
+        if (
+            activation is None
+            or activation == first_add
+            or not repo.is_ancestor(activation, first_add)
+        ):
+            failures.append(
+                f"{raw_id} scaffold activation must strictly precede finalized raw first-add"
+            )
         if any(
             repo.is_ancestor(first_add, commit) and blob != first_blob
             for commit, blob in versions.items()
@@ -2781,6 +2807,14 @@ def _validate_finalized_raw_history(
         base_raw_id, valid_attempt_id, raw_repo_path, raw_sha256 = link
         expected_path = f"{raw_directory}/{base_raw_id}.md"
         anchored_raw = finalized.get(base_raw_id)
+        if (
+            anchored_raw is None
+            or anchored_raw[0] == additions[0]
+            or not repo.is_ancestor(anchored_raw[0], additions[0])
+        ):
+            failures.append(
+                f"anchored resolution raw first-add must strictly precede referencing R first-add: {path}"
+            )
         if (
             base_raw_id not in expected_raw_ids()
             or raw_repo_path != expected_path
