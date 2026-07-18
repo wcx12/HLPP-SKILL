@@ -4,6 +4,10 @@
 
 The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](../specs/2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
 
+<!-- HISTORICAL_SUPERSEDED_START -->
+
+> Historical record only — superseded and non-executable. The material below preserves Architecture v2 rationale; it is not an active worker plan.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace mutable anomaly resolution references with a separate append-only R-event ledger and enforce canonical non-consuming pre-spawn attempt identity.
@@ -447,3 +451,5 @@ If Step 4 reveals a scoped correction, apply it with TDD and commit only the fil
 git add tests/test_validate_job_choice_dialogue_test.py tests/validate_job_choice_dialogue_test.py evals/job-choice-persuasion-dialogue-test/protocol.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md docs/superpowers/plans/2026-07-17-job-choice-persuasion-dialogue-test.md
 git commit -m "test: finalize append-only resolution validation"
 ```
+
+<!-- HISTORICAL_SUPERSEDED_END -->

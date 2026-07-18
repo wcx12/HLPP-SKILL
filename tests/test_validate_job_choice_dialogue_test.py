@@ -4133,6 +4133,28 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     "protected remote",
                 ):
                     self.assertIn(required, text)
+                active = re.sub(
+                    r"(?s)<!-- HISTORICAL_SUPERSEDED_START -->.*?"
+                    r"<!-- HISTORICAL_SUPERSEDED_END -->",
+                    "",
+                    text,
+                )
+                active = "\n".join(
+                    line
+                    for line in active.splitlines()
+                    if not (
+                        "supersed" in line.lower()
+                        or "historical pre-v3" in line.lower()
+                    )
+                )
+                forbidden_patterns = (
+                    r"(?i)retry_id[^\n]*(?:reference|attempt[_ -]?id|valid[- ]attempt)",
+                    r"(?i)backfill[^\n]*retry_id",
+                    r"(?i)(?:set|equal)[^\n]*retry_id[^\n]*attempt",
+                    r"(?i)referenceable valid[- ]attempt map",
+                )
+                for pattern in forbidden_patterns:
+                    self.assertIsNone(re.search(pattern, active), pattern)
 
     def test_protocol_freezes_two_commit_state_machine(self) -> None:
         protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")
@@ -4154,6 +4176,20 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, protocol)
+        workflow = (
+            ".gitattributes",
+            "PRECOMMIT S0",
+            "same-commit A record/row",
+            "commit 1",
+            "finalized-add committer time",
+            "exact pending R set",
+            "PRECOMMIT S1",
+            "commit 2",
+            "FINAL S2",
+            "zero-R",
+        )
+        positions = [protocol.index(token) for token in workflow]
+        self.assertEqual(sorted(positions), positions)
 
     def test_batch_tasks_require_precommit_commit1_r_commit2_final(self) -> None:
         plan = (
@@ -4193,6 +4229,20 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             for required in (*required_tokens, *order):
                 with self.subTest(batch=batch, required=required):
                     self.assertIn(required, section)
+            workflow = (
+                "PRECOMMIT S0",
+                "same-commit A record/row",
+                f"test: record dialogue run batch {batch}",
+                "finalized-add committer time",
+                "exact pending R set",
+                "PRECOMMIT S1",
+                f"test: resolve dialogue run batch {batch}",
+                "FINAL S2",
+                "zero-R",
+                "malformed provisional commit 1",
+            )
+            positions = [section.index(token) for token in workflow]
+            self.assertEqual(sorted(positions), positions)
 
     def test_pending_live_scaffold_bytes_and_legacy_rows_are_valid(self) -> None:
         repo = GitRepo.discover(CAMPAIGN)
