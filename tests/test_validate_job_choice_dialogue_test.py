@@ -1045,6 +1045,85 @@ def set_dialogue_anomaly_ordinals(
     )
 
 
+def configure_post_legacy_retry_evidence_identity(
+    campaign: Path,
+    *,
+    experiment_id: str,
+    attempt_id: str | None,
+) -> None:
+    """Build A001 legacy evidence plus an A005 retry for identity-schema tests."""
+    set_dialogue_anomaly_ordinals(campaign, "P1-skill-R1", (0, 1))
+    repository = campaign.parent
+    old_record = campaign / "anomalies" / "A002.md"
+    record = campaign / "anomalies" / "A005.md"
+    record_text = old_record.read_text(encoding="utf-8").replace("# A002", "# A005", 1)
+    old_record.unlink()
+    record.write_text(record_text, encoding="utf-8", newline="\n")
+
+    evidence_path = repository / "evidence" / "P1-skill-R1-retry-1.md"
+    evidence = evidence_path.read_text(encoding="utf-8")
+    evidence = re.sub(
+        r"(?m)^experiment_id:.*$",
+        f"experiment_id: {experiment_id}",
+        evidence,
+        count=1,
+    )
+    evidence = re.sub(r"(?m)^attempt_id:.*\n", "", evidence, count=1)
+    if attempt_id is not None:
+        evidence = evidence.replace(
+            f"experiment_id: {experiment_id}\n",
+            f"experiment_id: {experiment_id}\nattempt_id: {attempt_id}\n",
+            1,
+        )
+    evidence_path.write_text(evidence, encoding="utf-8", newline="\n")
+    relative_evidence_path = evidence_path.relative_to(repository).as_posix()
+    subprocess.run(
+        ["git", "add", "--", relative_evidence_path], cwd=repository, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "test post-legacy retry identity"],
+        cwd=repository,
+        check=True,
+    )
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
+    oid = subprocess.check_output(
+        ["git", "rev-parse", f"{commit}:{relative_evidence_path}"],
+        cwd=repository,
+        text=True,
+    ).strip()
+    blob = subprocess.check_output(
+        ["git", "show", f"{commit}:{relative_evidence_path}"], cwd=repository
+    )
+    record_text = record.read_text(encoding="utf-8")
+    record_text = re.sub(
+        r"(?m)^Evidence commit: [0-9a-f]{40}$",
+        f"Evidence commit: {commit}",
+        record_text,
+    )
+    record_text = re.sub(
+        r"(?m)^Evidence blob OID: [0-9a-f]{40,64}$",
+        f"Evidence blob OID: {oid}",
+        record_text,
+    )
+    record_text = re.sub(
+        r"(?m)^Evidence file SHA-256: [0-9a-f]{64}$",
+        f"Evidence file SHA-256: {hashlib.sha256(blob).hexdigest()}",
+        record_text,
+    )
+    record.write_text(record_text, encoding="utf-8", newline="\n")
+    digest = hashlib.sha256(record.read_bytes()).hexdigest()
+    index = campaign / "anomalies" / "index.md"
+    index_text = index.read_text(encoding="utf-8")
+    index_text = re.sub(
+        r"(?m)^\| A002 \| (.*?) \| [0-9a-f]{64} \| \[record\]\(A002\.md\) \|$",
+        rf"| A005 | \g<1> | {digest} | [record](A005.md) |",
+        index_text,
+    )
+    index.write_text(index_text, encoding="utf-8", newline="\n")
+
+
 def set_mixed_anomaly_sequence(
     campaign: Path, events: tuple[tuple[str, str], ...]
 ) -> None:
@@ -2481,6 +2560,62 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertIn(
                 "anomaly A001 evidence metadata mismatch",
                 validate_fixture(campaign),
+            )
+
+    def test_post_legacy_retry_evidence_requires_base_experiment_and_event_attempt(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            configure_post_legacy_retry_evidence_identity(
+                campaign,
+                experiment_id="P1-skill-R1",
+                attempt_id="P1-skill-R1-retry-1",
+            )
+            failures = validate_fixture(campaign)
+            self.assertFalse(
+                any("anomaly A005 evidence" in failure for failure in failures),
+                failures,
+            )
+
+    def test_post_legacy_retry_evidence_rejects_retry_as_experiment_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            configure_post_legacy_retry_evidence_identity(
+                campaign,
+                experiment_id="P1-skill-R1-retry-1",
+                attempt_id="P1-skill-R1-retry-1",
+            )
+            self.assertIn(
+                "anomaly A005 evidence frontmatter identity mismatch: "
+                "experiment_id must equal P1-skill-R1",
+                validate_fixture(campaign),
+            )
+
+    def test_post_legacy_retry_evidence_rejects_missing_or_wrong_attempt_id(self) -> None:
+        for attempt_id in (None, "P1-skill-R1-retry-9"):
+            with self.subTest(attempt_id=attempt_id):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    configure_post_legacy_retry_evidence_identity(
+                        campaign,
+                        experiment_id="P1-skill-R1",
+                        attempt_id=attempt_id,
+                    )
+                    self.assertIn(
+                        "anomaly A005 evidence frontmatter identity mismatch: "
+                        "attempt_id must equal P1-skill-R1-retry-1",
+                        validate_fixture(campaign),
+                    )
+
+    def test_legacy_a001_to_a004_evidence_may_omit_attempt_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            add_valid_anomaly(campaign)
+            failures = validate_fixture(campaign)
+            self.assertFalse(
+                any("anomaly A001 evidence frontmatter identity" in failure for failure in failures),
+                failures,
             )
 
     def test_anomaly_retry_id_is_always_literal_none(self) -> None:
@@ -4220,6 +4355,48 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         )
         positions = [protocol.index(token) for token in workflow]
         self.assertEqual(sorted(positions), positions)
+
+    def test_recovery_amendment_is_consistent_across_protocol_design_and_plan(
+        self,
+    ) -> None:
+        documents = (
+            CAMPAIGN / "protocol.md",
+            REPOSITORY_ROOT
+            / "docs/superpowers/specs/2026-07-17-job-choice-persuasion-git-history-integrity-design.md",
+            REPOSITORY_ROOT
+            / "docs/superpowers/plans/2026-07-17-job-choice-persuasion-dialogue-test.md",
+        )
+        required = (
+            "## Non-destructive postcommit subset recovery",
+            "base-slot first-dispatch order",
+            "final manifest order",
+            "byte-exact PASS sibling",
+            "must not be rerun",
+            "outcome-dependent reselection",
+            "only invalid slots",
+            "wall-clock timestamps need not be monotonic",
+            "reachable exact-byte evidence commit",
+            "named audit ref",
+            "poisoned branch must never be merged",
+        )
+        for document in documents:
+            text = document.read_text(encoding="utf-8")
+            self.assertIn(
+                "## Non-destructive postcommit subset recovery",
+                text.splitlines(),
+            )
+            for token in required:
+                with self.subTest(document=document.name, token=token):
+                    self.assertIn(token, text)
+
+    def test_recovery_amendment_forbids_rerunning_a_pass_sibling(self) -> None:
+        protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")
+        heading = "## Non-destructive postcommit subset recovery"
+        _, separator, amendment = protocol.partition(heading)
+        self.assertEqual(heading, separator)
+        self.assertIn("byte-exact PASS sibling", amendment)
+        self.assertIn("must not be rerun", amendment)
+        self.assertNotIn("rerun every slot in the affected batch", amendment)
 
     def test_batch_tasks_require_precommit_commit1_r_commit2_final(self) -> None:
         plan = (

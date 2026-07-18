@@ -228,6 +228,16 @@ When commit 1 creates no required R events, skip commit 2 and run the final post
 
 If a provisional commit 1 is malformed, it must be removed from the final reachable history before that history is shared, and the corrected commit-1 sequence must be recreated and revalidated. A bad provisional commit cannot remain as an ancestor followed by a corrective raw commit because finalized-raw lifetime validation would preserve the bad version. Before any R exists and before sharing, this recovery may replace the provisional commit rather than treat it as anchored campaign evidence. Once an R has been created or committed, commit 1 and its raw must never be amended, rebased away, or rewritten; failures are handled through the campaign's immutable anomaly and retry process.
 
+## Non-destructive postcommit subset recovery
+
+Frozen order has two independent invariants: base-slot first-dispatch order and final manifest order. Dispatch each base slot for the first time in the frozen 24-run order. A later retry of an invalid slot does not move, remove, or duplicate that slot in final manifest order.
+
+If postcommit validation invalidates only a subset of a batch, start a fresh recovery branch from the last trusted pre-batch commit. An independently valid result from the poisoned batch is a byte-exact PASS sibling: preserve its exact committed blob and provenance, and it must not be rerun. Rerunning a PASS sibling after observing which slots failed would permit outcome-dependent reselection. Retry only invalid slots with fresh agents; do not replay the whole batch. Because retries occur later while preserved siblings retain their original bytes, successful raw wall-clock timestamps need not be monotonic in frozen or final-manifest order.
+
+For every failed dialogue attempt, retain a reachable exact-byte evidence commit and a named audit ref before abandoning its branch. The poisoned branch must never be merged into the recovery branch or main; transfer only explicitly audited byte-exact PASS sibling blobs and newly produced evidence for invalid slots.
+
+For new anomaly records A005 and later, immutable retry evidence frontmatter keeps `experiment_id` equal to the base raw slot and sets `attempt_id` equal to the anomaly event's `raw_id`. A retry ID is never an `experiment_id`, and a missing or mismatched `attempt_id` is invalid. A001 through A004 remain compatible only as byte-exact legacy anchored evidence and may omit `attempt_id`.
+
 ## Required documentation reconciliation
 
 Implementation must remove all contradictory operational instructions while preserving historical context:

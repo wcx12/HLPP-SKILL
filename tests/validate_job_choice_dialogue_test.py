@@ -1610,13 +1610,34 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     evidence_text,
                 )
                 persona_id, arm, repeat = base_raw_id.split("-")
+                is_legacy_evidence = anomaly_id in {"A001", "A002", "A003", "A004"}
+                expected_experiment_id = raw_id if is_legacy_evidence else base_raw_id
+                identity_valid = (
+                    evidence_frontmatter.get("experiment_id")
+                    == expected_experiment_id
+                )
+                if not identity_valid and not is_legacy_evidence:
+                    failures.append(
+                        f"anomaly {anomaly_id} evidence frontmatter identity mismatch: "
+                        f"experiment_id must equal {base_raw_id}"
+                    )
+                if not is_legacy_evidence:
+                    attempt_identity_valid = (
+                        evidence_frontmatter.get("attempt_id") == raw_id
+                    )
+                    if not attempt_identity_valid:
+                        failures.append(
+                            f"anomaly {anomaly_id} evidence frontmatter identity mismatch: "
+                            f"attempt_id must equal {raw_id}"
+                        )
+                    identity_valid = identity_valid and attempt_identity_valid
                 metadata_valid = (
                     evidence_raw_ids == [raw_id]
                     and evidence_personas == [persona_id]
                     and evidence_arms == [arm]
                     and evidence_repeats == [repeat]
                     and evidence_timestamps == [event_timestamp]
-                    and evidence_frontmatter.get("experiment_id") == raw_id
+                    and identity_valid
                     and evidence_frontmatter.get("persona_id") == persona_id
                     and evidence_frontmatter.get("arm") == arm
                     and evidence_frontmatter.get("repeat") == repeat
