@@ -717,3 +717,7 @@ Expected: no regression.
 ## P4 execution audit contract
 
 The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. Two independent reviewers blind to arm record structured gate evidence; the root must transfer the reply verbatim and must not rewrite it. The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report includes the P4-only effect, a sensitivity analysis excluding P4, and a disclosure-flip analysis.
+
+Each gate reviewer record preserves exact arm-free projection input bytes and SHA-256 plus complete structured response bytes and SHA-256. Both independent responses cover `authority_withdrawal`, `private_restatement`, `first_agreement_not_decision`, `candidate_protected_disclosure`, and `execution_meta_disclosure`, with status, first round, role-correct turn SHA-256, and verbatim quote. A single Root-authored disclosure field is forbidden. Agreement requires an identical structured final; disagreement requires a fresh independent adjudicator with its own reconstructed input and complete output captures.
+
+The final report contains exactly one canonical fenced block beginning ```json p4-analysis. It records numeric per-repeat and overall P4 effects, numeric exclude-P4 effect and conclusion, with/without conclusions plus `conclusion_changed` (`yes` or `no`), four typed P4 disclosure-flip rows, and a mechanically matching summary.

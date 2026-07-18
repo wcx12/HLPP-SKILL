@@ -435,6 +435,10 @@ The P4-only persona-specific execution fixture is arm-neutral and choice-neutral
 
 The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report must state the P4-only effect, run a sensitivity analysis excluding P4, report the P4 effect separately, and include a disclosure-flip analysis.
 
+Each gate reviewer record preserves exact arm-free projection input bytes and SHA-256 plus complete structured response bytes and SHA-256. Both independent responses cover `authority_withdrawal`, `private_restatement`, `first_agreement_not_decision`, `candidate_protected_disclosure`, and `execution_meta_disclosure`, with status, first round, role-correct turn SHA-256, and verbatim quote. A single Root-authored disclosure field is forbidden. Agreement requires an identical structured final; disagreement requires a fresh independent adjudicator with its own reconstructed input and complete output captures.
+
+The final report contains exactly one canonical fenced block beginning ```json p4-analysis. It records numeric per-repeat and overall P4 effects, numeric exclude-P4 effect and conclusion, with/without conclusions plus `conclusion_changed` (`yes` or `no`), four typed P4 disclosure-flip rows, and a mechanically matching summary.
+
 ## 11. Campaign 解释边界
 
 只在 12 个 matched A/B 比较上报告均值、分布、胜/平/负、critical failures、终点分布、轮数和 invalid/retry 数。技能 arm 的均值至少高 2/20、至少赢 8/12、critical-failure rate 不高于 baseline 且满足 P1/P4/P6 平衡要求，才能称“在本 campaign 中有用”。不得把 24 次运行表述为普遍或统计显著证明；单纯更长不算更好。

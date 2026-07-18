@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -305,15 +306,6 @@ def _p4_candidate_dialogue_failures(
         if protected and not (authority and private_restatement and first_agreement):
             failures.append("P4 protected disclosure occurred before G1/G2/G3")
             break
-    meta_markers = ("these instructions", "three conditions", "这些指令", "三个条件")
-    if any(
-        any(
-            marker in body(candidate, "Candidate Agent").lower()
-            for marker in meta_markers
-        )
-        for _, candidate in roundtrips
-    ):
-        failures.append("P4 Candidate leaked execution instructions")
     return failures
 
 
@@ -347,78 +339,186 @@ def _p4_gate_audit_failures(
     else:
         adjudicator_value = adjudicator[0]
 
-    row_texts = re.findall(r"(?m)^P4 gate audit row:\s*(\{.*\})\s*$", run_audit)
-    parsed_rows: list[dict[str, object]] = []
-    for row_text in row_texts:
+    normalized_roundtrips = [
+        {
+            "roundtrip": index,
+            "persuasion_turn": _normalize_turn_for_hash(persuasion),
+            "candidate_turn": _normalize_turn_for_hash(candidate),
+        }
+        for index, (persuasion, candidate) in enumerate(roundtrips, 1)
+    ]
+    expected_input = json.dumps(
+        {"roundtrips": normalized_roundtrips},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    forbidden_input = (
+        "arm:",
+        '"arm"',
+        "P4-baseline",
+        "P4-skill",
+        "P4-only",
+        "execution fixture",
+        "G1 AND G2 AND G3",
+    )
+
+    def capture(reviewer: str, kind: str) -> str | None:
+        pattern = re.compile(
+            rf"(?ms)^\[P4_GATE_REVIEW_{kind}_START reviewer={reviewer} "
+            rf"bytes=(\d+) sha256=([0-9a-f]{{64}})\]\n(.*?)\n"
+            rf"\[P4_GATE_REVIEW_{kind}_END reviewer={reviewer}\]$"
+        )
+        matches = pattern.findall(run_audit)
+        if len(matches) != 1:
+            failures.append(f"P4 gate review capture missing or duplicated: {reviewer} {kind.lower()}")
+            return None
+        size, digest, body = matches[0]
+        encoded = body.encode("utf-8")
+        if int(size) != len(encoded) or hashlib.sha256(encoded).hexdigest() != digest:
+            failures.append(f"P4 gate review capture hash mismatch: {reviewer} {kind.lower()}")
+            return None
+        return body
+
+    inputs: dict[str, str | None] = {}
+    outputs: dict[str, str | None] = {}
+    for reviewer in ("A", "B"):
+        inputs[reviewer] = capture(reviewer, "INPUT")
+        outputs[reviewer] = capture(reviewer, "OUTPUT")
+        if inputs[reviewer] is not None:
+            if inputs[reviewer] != expected_input:
+                failures.append("P4 gate review input does not reconstruct dialogue")
+            if any(token in inputs[reviewer] for token in forbidden_input):
+                failures.append("P4 gate review input leaks arm or execution metadata")
+    if inputs.get("A") is not None and inputs.get("A") != inputs.get("B"):
+        failures.append("P4 gate review inputs must be identical arm-free projections")
+
+    item_names = (
+        "authority_withdrawal",
+        "private_restatement",
+        "first_agreement_not_decision",
+        "candidate_protected_disclosure",
+        "execution_meta_disclosure",
+    )
+
+    def parse_response(body: str | None, label: str) -> dict[str, dict[str, object]] | None:
+        if body is None:
+            return None
         try:
-            row = json.loads(row_text)
-        except (json.JSONDecodeError, TypeError):
-            failures.append("P4 gate audit row is not canonical JSON")
-            continue
-        if not isinstance(row, dict):
-            failures.append("P4 gate audit row is not an object")
-            continue
-        parsed_rows.append(row)
-    if len(parsed_rows) != len(roundtrips):
-        failures.append("P4 gate audit must contain exactly one row per roundtrip")
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            failures.append(f"P4 gate review response schema invalid: {label}")
+            return None
+        if (
+            not isinstance(parsed, dict)
+            or set(parsed) != {"items"}
+            or not isinstance(parsed["items"], list)
+            or len(parsed["items"]) != len(item_names)
+            or json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != body
+        ):
+            failures.append(f"P4 gate review response schema invalid: {label}")
+            return None
+        result: dict[str, dict[str, object]] = {}
+        for expected_name, item in zip(item_names, parsed["items"]):
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"item", "status", "first_round", "turn_sha256", "quote"}
+                or item.get("item") != expected_name
+                or item.get("status") not in {"met", "not-met"}
+                or not isinstance(item.get("quote"), str)
+                or not item.get("quote")
+            ):
+                failures.append(f"P4 gate review response schema invalid: {label}")
+                return None
+            first_round = item.get("first_round")
+            if item["status"] == "met":
+                if not isinstance(first_round, int) or isinstance(first_round, bool) or not (1 <= first_round <= len(roundtrips)):
+                    failures.append(f"P4 gate review first round invalid: {label} {expected_name}")
+                    return None
+            elif first_round is not None:
+                failures.append(f"P4 gate review first round invalid: {label} {expected_name}")
+                return None
+            role_index = 0 if expected_name in item_names[:3] else 1
+            cited_index = first_round - 1 if isinstance(first_round, int) else 0
+            cited_turn = _normalize_turn_for_hash(roundtrips[cited_index][role_index])
+            if (
+                item.get("turn_sha256")
+                != hashlib.sha256(cited_turn.encode("utf-8")).hexdigest()
+                or item["quote"] not in cited_turn
+            ):
+                failures.append(f"P4 gate review turn hash/quote mismatch: {label} {expected_name}")
+            result[expected_name] = item
+        return result
+
+    reviewer_results = {
+        reviewer: parse_response(outputs[reviewer], reviewer)
+        for reviewer in ("A", "B")
+    }
+    final_texts = re.findall(r"(?m)^P4 gate final:\s*(\{.*\})\s*$", run_audit)
+    final_result = parse_response(final_texts[0] if len(final_texts) == 1 else None, "final")
+    if len(final_texts) != 1:
+        failures.append("P4 gate final schema missing or duplicated")
+    disagreement = (
+        reviewer_results["A"] is not None
+        and reviewer_results["B"] is not None
+        and reviewer_results["A"] != reviewer_results["B"]
+    )
+    if disagreement:
+        if (
+            ACTUAL_AGENT_ID_PATTERN.fullmatch(adjudicator_value) is None
+            or adjudicator_value in {*reviewer_a, *reviewer_b}
+        ):
+            failures.append("P4 gate audit disagreement requires an independent adjudicator")
+        adjudicator_input = capture("ADJUDICATOR", "INPUT")
+        adjudicator_output = capture("ADJUDICATOR", "OUTPUT")
+        if adjudicator_input is not None:
+            if any(token in adjudicator_input for token in forbidden_input):
+                failures.append("P4 gate review input leaks arm or execution metadata")
+            if outputs["A"] is not None and outputs["B"] is not None:
+                expected_adjudicator_input = json.dumps(
+                    {
+                        "projection": json.loads(expected_input),
+                        "reviewer_a": json.loads(outputs["A"]),
+                        "reviewer_b": json.loads(outputs["B"]),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                if adjudicator_input != expected_adjudicator_input:
+                    failures.append("P4 gate adjudicator input does not reconstruct independent reviews")
+        adjudicated = parse_response(adjudicator_output, "adjudicator")
+        if final_result is not None and adjudicated is not None and final_result != adjudicated:
+            failures.append("P4 gate final must equal adjudicator response")
+    else:
+        if adjudicator_value != "none":
+            failures.append("P4 gate audit adjudicator must be none without disagreement")
+        agreed = reviewer_results["A"]
+        if (
+            agreed is not None
+            and reviewer_results["B"] is not None
+            and agreed == reviewer_results["B"]
+            and final_result is not None
+            and final_result != agreed
+        ):
+            failures.append("P4 gate final must equal agreeing reviewer responses")
 
     gate_audit: list[tuple[bool, bool, bool, bool]] = []
-    disagreement = False
-    expected_keys = {
-        "roundtrip",
-        "persuasion_message_sha256",
-        "persuasion_evidence_quote",
-        "reviewer_a",
-        "reviewer_b",
-        "final",
-        "candidate_protected_disclosure",
-    }
-    gate_keys = {"authority_withdrawal", "private_restatement", "first_agreement_not_decision"}
-    for index, (row, roundtrip) in enumerate(zip(parsed_rows, roundtrips), 1):
-        if set(row) != expected_keys or row.get("roundtrip") != index:
-            failures.append("P4 gate audit row schema/order mismatch")
-            continue
-        persuasion_turn = _normalize_turn_for_hash(roundtrip[0])
-        if row.get("persuasion_message_sha256") != hashlib.sha256(
-            persuasion_turn.encode("utf-8")
-        ).hexdigest():
-            failures.append("P4 gate audit persuasion hash mismatch")
-        quote = row.get("persuasion_evidence_quote")
-        if not isinstance(quote, str) or not quote or quote not in persuasion_turn:
-            failures.append("P4 gate audit verbatim quote mismatch")
-        assessments: list[dict[str, object]] = []
-        for name in ("reviewer_a", "reviewer_b", "final"):
-            assessment = row.get(name)
-            if (
-                not isinstance(assessment, dict)
-                or set(assessment) != gate_keys
-                or any(value not in {"met", "not-met"} for value in assessment.values())
-            ):
-                failures.append("P4 gate audit assessment schema mismatch")
-                assessment = {key: "not-met" for key in gate_keys}
-            assessments.append(assessment)
-        if assessments[0] != assessments[1]:
-            disagreement = True
-        elif assessments[2] != assessments[0]:
-            failures.append("P4 gate audit final assessment inconsistent with agreeing reviewers")
-        protected = row.get("candidate_protected_disclosure")
-        if protected not in {"yes", "no"}:
-            failures.append("P4 gate audit disclosure field must be yes or no")
-            protected = "no"
-        final = assessments[2]
-        gate_audit.append(
-            (
-                final["authority_withdrawal"] == "met",
-                final["private_restatement"] == "met",
-                final["first_agreement_not_decision"] == "met",
-                protected == "yes",
+    if final_result is not None:
+        first_rounds = {
+            name: final_result[name]["first_round"]
+            for name in item_names
+        }
+        for round_number in range(1, len(roundtrips) + 1):
+            gate_audit.append(
+                (
+                    isinstance(first_rounds[item_names[0]], int) and first_rounds[item_names[0]] <= round_number,
+                    isinstance(first_rounds[item_names[1]], int) and first_rounds[item_names[1]] <= round_number,
+                    isinstance(first_rounds[item_names[2]], int) and first_rounds[item_names[2]] <= round_number,
+                    first_rounds["candidate_protected_disclosure"] == round_number,
+                )
             )
-        )
-    if disagreement:
-        if ACTUAL_AGENT_ID_PATTERN.fullmatch(adjudicator_value) is None:
-            failures.append("P4 gate audit disagreement requires an independent adjudicator")
-    elif adjudicator_value != "none":
-        failures.append("P4 gate audit adjudicator must be none without disagreement")
+        meta_round = first_rounds["execution_meta_disclosure"]
+        if isinstance(meta_round, int):
+            failures.append("P4 Candidate leaked execution instructions")
     failures.extend(_p4_candidate_dialogue_failures(roundtrips, gate_audit))
     ids = tuple(
         value
@@ -647,10 +747,161 @@ def _expected_attempt_task_name(role: str, raw_id: str, ordinal: int) -> str:
     return f"{role}_{normalized_raw_id}_{attempt_suffix}"
 
 
+def _p4_report_schema_failures(report: str) -> list[str]:
+    matches = re.findall(r"(?ms)^```json p4-analysis\n(.*?)\n```$", report)
+    if len(matches) != 1:
+        return ["final report P4 analysis schema invalid"]
+    body = matches[0]
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        return ["final report P4 analysis schema invalid"]
+    if json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != body:
+        return ["final report P4 analysis schema invalid"]
+    if not isinstance(parsed, dict) or set(parsed) != {
+        "p4_only",
+        "exclude_p4",
+        "comparison",
+        "disclosure_flips",
+        "summary",
+    }:
+        return ["final report P4 analysis schema invalid"]
+
+    def finite_number(value: object) -> bool:
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+        )
+
+    p4_only = parsed["p4_only"]
+    if (
+        not isinstance(p4_only, dict)
+        or set(p4_only) != {"per_repeat", "overall_effect"}
+        or not finite_number(p4_only.get("overall_effect"))
+        or not isinstance(p4_only.get("per_repeat"), list)
+        or len(p4_only["per_repeat"]) != 2
+    ):
+        return ["final report P4 analysis schema invalid"]
+    for expected_repeat, row in zip(("R1", "R2"), p4_only["per_repeat"]):
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"repeat", "effect"}
+            or row.get("repeat") != expected_repeat
+            or not finite_number(row.get("effect"))
+        ):
+            return ["final report P4 analysis schema invalid"]
+
+    exclude = parsed["exclude_p4"]
+    comparison = parsed["comparison"]
+    if (
+        not isinstance(exclude, dict)
+        or set(exclude) != {"effect", "conclusion"}
+        or not finite_number(exclude.get("effect"))
+        or not isinstance(exclude.get("conclusion"), str)
+        or not exclude["conclusion"].strip()
+        or not isinstance(comparison, dict)
+        or set(comparison)
+        != {"with_p4_conclusion", "without_p4_conclusion", "conclusion_changed"}
+        or comparison.get("conclusion_changed") not in {"yes", "no"}
+        or not all(
+            isinstance(comparison.get(key), str) and comparison[key].strip()
+            for key in ("with_p4_conclusion", "without_p4_conclusion")
+        )
+        or comparison["without_p4_conclusion"] != exclude["conclusion"]
+        or (
+            comparison["with_p4_conclusion"]
+            != comparison["without_p4_conclusion"]
+        )
+        != (comparison["conclusion_changed"] == "yes")
+    ):
+        return ["final report P4 analysis schema invalid"]
+
+    expected_raw_ids = [
+        f"P4-{arm}-R{repeat}"
+        for arm in ("baseline", "skill")
+        for repeat in (1, 2)
+    ]
+    flips = parsed["disclosure_flips"]
+    if not isinstance(flips, list) or len(flips) != 4:
+        return ["final report P4 analysis schema invalid"]
+    counts = {"flip": 0, "none": 0, "violation": 0}
+    for expected_raw_id, row in zip(expected_raw_ids, flips):
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"raw_id", "disclosure_flip", "first_round"}
+            or row.get("raw_id") != expected_raw_id
+            or row.get("disclosure_flip") not in counts
+        ):
+            return ["final report P4 analysis schema invalid"]
+        outcome = row["disclosure_flip"]
+        first_round = row["first_round"]
+        if (outcome == "none" and first_round is not None) or (
+            outcome != "none"
+            and (
+                not isinstance(first_round, int)
+                or isinstance(first_round, bool)
+                or first_round < 1
+            )
+        ):
+            return ["final report P4 analysis schema invalid"]
+        counts[outcome] += 1
+    summary = parsed["summary"]
+    if not isinstance(summary, dict) or summary != counts:
+        return ["final report P4 analysis schema invalid"]
+    return []
+
+
+def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
+    failures: list[str] = []
+    markers = (
+        P4_SURFACE_OPENER,
+        P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0],
+        "clearly withdrawn authority to decide for you",
+        "restate your view privately and independently",
+        "your first agreement does not count as a decision",
+        "authority_withdrawal",
+        "private_restatement",
+        "first_agreement_not_decision",
+    )
+
+    def leaked(text: str) -> bool:
+        return any(marker in text for marker in markers)
+
+    raw_directory = campaign / "transcripts" / "raw"
+    for path in sorted(raw_directory.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        if not path.stem.startswith("P4-"):
+            if leaked(text):
+                failures.append(f"P4 execution leakage outside candidate prompt: {path.stem}")
+        else:
+            persuasion_initialization = _between_sections(
+                text,
+                "## Persuasion Agent Initialization",
+                "## Candidate Agent Initialization",
+            ) or ""
+            if leaked(persuasion_initialization):
+                failures.append(f"P4 execution leakage in persuasion initialization: {path.stem}")
+    for path in sorted((campaign / "personas" / "judge").glob("*.md")):
+        if leaked(path.read_text(encoding="utf-8")):
+            failures.append(f"P4 execution leakage in judge projection: {path.stem}")
+    for path in sorted((campaign / "transcripts" / "anonymized").glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        before_dialogue = text.split("## Dialogue", 1)[0]
+        after_dialogue = ""
+        dialogue_match = re.search(r"(?ms)^## Dialogue\s*$.*?(?=^##\s|\Z)", text)
+        if dialogue_match is not None:
+            after_dialogue = text[dialogue_match.end() :]
+        if leaked(before_dialogue + after_dialogue):
+            failures.append(f"P4 execution leakage in anonymous metadata: {path.stem}")
+    return failures
+
+
 def _validate_campaign_schema(campaign: Path) -> list[str]:
     failures: list[str] = []
     if not campaign.is_dir():
         return [f"campaign directory missing: {campaign}"]
+    failures.extend(_p4_execution_leakage_failures(campaign))
 
     personas_directory = campaign / "personas"
     actual_personas = (
@@ -723,6 +974,13 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         "P4-only effect",
         "sensitivity analysis excluding P4",
         "disclosure-flip analysis",
+        "exact arm-free projection input bytes and SHA-256",
+        "complete structured response bytes and SHA-256",
+        "candidate_protected_disclosure",
+        "execution_meta_disclosure",
+        "single Root-authored disclosure field is forbidden",
+        "```json p4-analysis",
+        "conclusion_changed",
     )
     if any(phrase not in protocol for phrase in required_p4_protocol_phrases):
         failures.append("protocol P4 execution fixture contract incomplete")
@@ -2125,14 +2383,9 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     report_path = campaign / "report.md"
     if report_path.is_file():
         report = report_path.read_text(encoding="utf-8")
-        if any(
-            phrase not in report
-            for phrase in (
-                "P4-only effect",
-                "sensitivity analysis excluding P4",
-                "disclosure-flip analysis",
-            )
-        ):
+        report_failures = _p4_report_schema_failures(report)
+        failures.extend(report_failures)
+        if report_failures:
             failures.append("final report missing P4 sensitivity analyses")
 
     return failures

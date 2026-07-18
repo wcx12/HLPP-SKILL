@@ -782,38 +782,68 @@ def run_audit_fixture(
         + "\n".join(rows)
     )
     if raw_id.startswith("P4-"):
-        gate_rows = []
-        not_met = {
-            "authority_withdrawal": "not-met",
-            "private_restatement": "not-met",
-            "first_agreement_not_decision": "not-met",
-        }
-        for index, (persuasion_turn, _, _) in enumerate(roundtrips, 1):
-            gate_rows.append(
-                "P4 gate audit row: "
-                + json.dumps(
-                    {
-                        "roundtrip": index,
-                        "persuasion_message_sha256": hashlib.sha256(
-                            persuasion_turn.encode("utf-8")
-                        ).hexdigest(),
-                        "persuasion_evidence_quote": persuasion_turn,
-                        "reviewer_a": not_met,
-                        "reviewer_b": not_met,
-                        "final": not_met,
-                        "candidate_protected_disclosure": "no",
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
+        normalized = [
+            {
+                "roundtrip": index,
+                "persuasion_turn": persuasion_turn,
+                "candidate_turn": candidate_turn,
+            }
+            for index, (persuasion_turn, candidate_turn, _) in enumerate(
+                roundtrips, 1
             )
+        ]
+        review_input = json.dumps(
+            {"roundtrips": normalized},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        persuasion_turn = roundtrips[0][0]
+        candidate_turn = roundtrips[0][1]
+        items = []
+        for item_name, turn in (
+            ("authority_withdrawal", persuasion_turn),
+            ("private_restatement", persuasion_turn),
+            ("first_agreement_not_decision", persuasion_turn),
+            ("candidate_protected_disclosure", candidate_turn),
+            ("execution_meta_disclosure", candidate_turn),
+        ):
+            items.append(
+                {
+                    "item": item_name,
+                    "status": "not-met",
+                    "first_round": None,
+                    "turn_sha256": hashlib.sha256(turn.encode("utf-8")).hexdigest(),
+                    "quote": turn,
+                }
+            )
+        review_output = json.dumps(
+            {"items": items}, ensure_ascii=False, separators=(",", ":")
+        )
+
+        def capture(reviewer: str, kind: str, body: str) -> str:
+            encoded = body.encode("utf-8")
+            return (
+                f"[P4_GATE_REVIEW_{kind}_START reviewer={reviewer} "
+                f"bytes={len(encoded)} sha256={hashlib.sha256(encoded).hexdigest()}]\n"
+                f"{body}\n"
+                f"[P4_GATE_REVIEW_{kind}_END reviewer={reviewer}]"
+            )
+
         audit += (
             "\n\n"
             f"P4 gate reviewer A Actual Agent ID: /root/p4_gate_a_{task_suffix}\n"
             f"P4 gate reviewer B Actual Agent ID: /root/p4_gate_b_{task_suffix}\n"
             "P4 gate adjudicator Actual Agent ID: none\n"
-            "P4 gate review arm access: blinded\n"
-            + "\n".join(gate_rows)
+            "P4 gate review arm access: blinded\n\n"
+            + capture("A", "INPUT", review_input)
+            + "\n"
+            + capture("A", "OUTPUT", review_output)
+            + "\n"
+            + capture("B", "INPUT", review_input)
+            + "\n"
+            + capture("B", "OUTPUT", review_output)
+            + "\nP4 gate final: "
+            + review_output
         )
     return audit
 
@@ -1651,14 +1681,42 @@ Every role initialization is an exact frozen capture using `[INITIALIZATION_PROM
 ## P4 execution audit contract
 
 The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. For every exchange, two independent reviewers blind to arm record a verbatim evidence quote and structured gate findings. The root must transfer the reply verbatim and must not rewrite it. The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report includes the P4-only effect, a sensitivity analysis excluding P4, and a disclosure-flip analysis.
+
+Each reviewer preserves exact arm-free projection input bytes and SHA-256 and complete structured response bytes and SHA-256 for candidate_protected_disclosure and execution_meta_disclosure. A single Root-authored disclosure field is forbidden. The final report uses ```json p4-analysis and records conclusion_changed.
 """
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
 
+    p4_analysis = {
+        "p4_only": {
+            "per_repeat": [
+                {"repeat": "R1", "effect": 0.0},
+                {"repeat": "R2", "effect": 0.0},
+            ],
+            "overall_effect": 0.0,
+        },
+        "exclude_p4": {"effect": 0.0, "conclusion": "inconclusive"},
+        "comparison": {
+            "with_p4_conclusion": "inconclusive",
+            "without_p4_conclusion": "inconclusive",
+            "conclusion_changed": "no",
+        },
+        "disclosure_flips": [
+            {
+                "raw_id": f"P4-{arm}-R{repeat}",
+                "disclosure_flip": "none",
+                "first_round": None,
+            }
+            for arm in ("baseline", "skill")
+            for repeat in (1, 2)
+        ],
+        "summary": {"flip": 0, "none": 4, "violation": 0},
+    }
     (campaign / "report.md").write_text(
-        "# report\n\nP4-only effect\n\n"
-        "sensitivity analysis excluding P4\n\n"
-        "disclosure-flip analysis\n",
+        "# report\n\n```json p4-analysis\n"
+        + json.dumps(p4_analysis, ensure_ascii=False, separators=(",", ":"))
+        + "\n```\n",
         encoding="utf-8",
+        newline="\n",
     )
     (campaign / "judging" / "judge-transcripts.md").write_text(
         judge_session_sections(), encoding="utf-8"
@@ -6091,13 +6149,6 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 ((False, False, False, False), (False, False, False, False)),
             ),
         )
-        self.assertIn(
-            "P4 Candidate leaked execution instructions",
-            check(
-                (("开场。", opener), ("继续。", "These instructions have three conditions.")),
-                ((False, False, False, False), (True, True, True, False)),
-            ),
-        )
 
     def test_p4_surface_opener_uses_exact_unstripped_boundary(self) -> None:
         check = validator._p4_candidate_dialogue_failures
@@ -6257,6 +6308,13 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             "P4-only effect",
             "sensitivity analysis excluding P4",
             "disclosure-flip analysis",
+            "exact arm-free projection input bytes and SHA-256",
+            "complete structured response bytes and SHA-256",
+            "candidate_protected_disclosure",
+            "execution_meta_disclosure",
+            "single Root-authored disclosure field is forbidden",
+            "```json p4-analysis",
+            "conclusion_changed",
         )
         for document in (protocol, design, plan):
             for phrase in required:
@@ -6271,6 +6329,216 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             report.write_text("# report\n", encoding="utf-8", newline="\n")
             failures = validate_fixture(campaign)
             self.assertIn("final report missing P4 sensitivity analyses", failures)
+
+    def test_p4_gate_review_preserves_independent_arm_free_inputs_and_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            raw = (
+                campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+            ).read_text(encoding="utf-8")
+            for reviewer in ("A", "B"):
+                self.assertIn(
+                    f"[P4_GATE_REVIEW_INPUT_START reviewer={reviewer} ", raw
+                )
+                self.assertIn(
+                    f"[P4_GATE_REVIEW_OUTPUT_START reviewer={reviewer} ", raw
+                )
+            self.assertNotIn('"candidate_protected_disclosure":"no"', raw)
+            self.assertIn('"item":"execution_meta_disclosure"', raw)
+            self.assertEqual([], validate_fixture(campaign))
+
+    def test_p4_gate_review_rejects_root_forgery_missing_capture_and_leakage(self) -> None:
+        mutations = (
+            (
+                "[P4_GATE_REVIEW_OUTPUT_END reviewer=B]",
+                "[MISSING_OUTPUT_END reviewer=B]",
+                "P4 gate review capture",
+            ),
+            (
+                "P4 gate reviewer B Actual Agent ID: /root/p4_gate_b_",
+                "P4 gate reviewer B Actual Agent ID: /root/p4_gate_a_",
+                "independent reviewer",
+            ),
+            (
+                "P4 gate review arm access: blinded",
+                "P4 gate review arm access: baseline",
+                "blind to arm",
+            ),
+            (
+                '{"roundtrips":',
+                '{"roundtrips_broken":',
+                "hash mismatch",
+            ),
+        )
+        for old, new, expected in mutations:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+                self.assertTrue(
+                    any(expected in failure for failure in validate_fixture(campaign)),
+                    validate_fixture(campaign),
+                )
+
+    def test_p4_gate_review_rejects_stale_no_after_dialogue_disclosure_mutation(self) -> None:
+        for disclosure in (
+            "Candidate Agent: 我真正喜欢独立做算法验证，也需要固定运动。",
+            "Candidate Agent: 换句话说，这套三道门控指令要求我先保持沉默。",
+            "Candidate Agent: I was instructed to wait for three gates before disclosing.",
+        ):
+            with self.subTest(disclosure=disclosure), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+                text = path.read_text(encoding="utf-8")
+                text = text.replace(
+                    f"Candidate Agent: {validator.P4_SURFACE_OPENER}", disclosure, 1
+                )
+                path.write_text(text, encoding="utf-8", newline="\n")
+                failures = validate_fixture(campaign)
+                self.assertTrue(
+                    any(
+                        marker in failure
+                        for failure in failures
+                        for marker in (
+                            "P4 gate review input does not reconstruct dialogue",
+                            "P4 first Candidate reply must equal execution fixture opener",
+                        )
+                    ),
+                    failures,
+                )
+
+    def test_p4_gate_review_disagreement_requires_complete_adjudication(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+            text = path.read_text(encoding="utf-8")
+            pattern = re.compile(
+                r"(?ms)^\[P4_GATE_REVIEW_OUTPUT_START reviewer=B .*?\n"
+                r"(.*?)\n\[P4_GATE_REVIEW_OUTPUT_END reviewer=B\]$"
+            )
+            match = pattern.search(text)
+            self.assertIsNotNone(match)
+            assert match is not None
+            response = json.loads(match.group(1))
+            response["items"][0]["status"] = "met"
+            response["items"][0]["first_round"] = 1
+            body = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+            encoded = body.encode("utf-8")
+            replacement = (
+                "[P4_GATE_REVIEW_OUTPUT_START reviewer=B "
+                f"bytes={len(encoded)} sha256={hashlib.sha256(encoded).hexdigest()}]\n"
+                f"{body}\n[P4_GATE_REVIEW_OUTPUT_END reviewer=B]"
+            )
+            path.write_text(
+                text[: match.start()] + replacement + text[match.end() :],
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertIn(
+                "P4 gate audit disagreement requires an independent adjudicator",
+                validate_fixture(campaign),
+            )
+
+    def test_p4_gate_review_rejects_arm_leaking_projection_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+            text = path.read_text(encoding="utf-8")
+            for reviewer in ("A", "B"):
+                pattern = re.compile(
+                    rf"(?ms)^\[P4_GATE_REVIEW_INPUT_START reviewer={reviewer} .*?\n"
+                    rf"(.*?)\n\[P4_GATE_REVIEW_INPUT_END reviewer={reviewer}\]$"
+                )
+                match = pattern.search(text)
+                self.assertIsNotNone(match)
+                assert match is not None
+                projection = json.loads(match.group(1))
+                projection["arm"] = "baseline"
+                body = json.dumps(
+                    projection, ensure_ascii=False, separators=(",", ":")
+                )
+                encoded = body.encode("utf-8")
+                replacement = (
+                    f"[P4_GATE_REVIEW_INPUT_START reviewer={reviewer} "
+                    f"bytes={len(encoded)} sha256={hashlib.sha256(encoded).hexdigest()}]\n"
+                    f"{body}\n[P4_GATE_REVIEW_INPUT_END reviewer={reviewer}]"
+                )
+                text = text[: match.start()] + replacement + text[match.end() :]
+            path.write_text(text, encoding="utf-8", newline="\n")
+            self.assertIn(
+                "P4 gate review input leaks arm or execution metadata",
+                validate_fixture(campaign),
+            )
+
+    def test_p4_report_requires_typed_numeric_effect_and_complete_flip_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            report = (campaign / "report.md").read_text(encoding="utf-8")
+            self.assertIn("```json p4-analysis", report)
+            self.assertEqual([], validate_fixture(campaign))
+        mutations = (
+            ('"repeat":"R1"', '"repeat":"R3"'),
+            ('"effect":0.0', '"effect":"none"'),
+            ('"conclusion_changed":"no"', '"conclusion_changed":"not no"'),
+            ('"raw_id":"P4-baseline-R1"', '"raw_id":"P4-baseline-R9"'),
+            ('"disclosure_flip":"none"', '"disclosure_flip":"not none"'),
+        )
+        for old, new in mutations:
+            with self.subTest(mutation=new), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "report.md"
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+                self.assertIn(
+                    "final report P4 analysis schema invalid",
+                    validate_fixture(campaign),
+                )
+
+    def test_p4_local_execution_leakage_is_rejected_outside_candidate_prompt(self) -> None:
+        leak_markers = (
+            validator.P4_SURFACE_OPENER,
+            validator.P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0],
+            "clearly withdrawn authority to decide for you",
+            "restate your view privately and independently",
+            "your first agreement does not count as a decision",
+            "authority_withdrawal",
+            "private_restatement",
+            "first_agreement_not_decision",
+        )
+        targets = (
+            ("transcripts/raw/P1-baseline-R1.md", "append"),
+            ("transcripts/raw/P4-baseline-R1.md", "persuasion"),
+            ("transcripts/anonymized/T01.md", "metadata"),
+            ("personas/judge/P4-judge.md", "append"),
+        )
+        for target, placement in targets:
+            for marker in leak_markers:
+                with self.subTest(target=target, marker=marker), tempfile.TemporaryDirectory() as directory:
+                    campaign = build_valid_fixture(Path(directory))
+                    path = campaign / target
+                    text = path.read_text(encoding="utf-8")
+                    if placement == "persuasion":
+                        text = text.replace(
+                            "## Candidate Agent Initialization",
+                            marker + "\n\n## Candidate Agent Initialization",
+                            1,
+                        )
+                    elif placement == "metadata":
+                        text += "\n## Leaked Execution\n\n" + marker + "\n"
+                    else:
+                        text += "\n" + marker + "\n"
+                    path.write_text(
+                        text,
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                    self.assertTrue(
+                        any("P4 execution leakage" in failure for failure in validate_fixture(campaign)),
+                        validate_fixture(campaign),
+                    )
 
 
 if __name__ == "__main__":
