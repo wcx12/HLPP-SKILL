@@ -115,9 +115,9 @@ Candidate Agent: 我也觉得 B 更稳一些。真要说最舍不得 A 的原因
 技术成长和创业机会我也会在意，但现在没有足够具体的信息证明 A 一定更好。所以我还不能把这种人情上的不安，当成选择 A 的职业理由。
 ## Run Audit
 Persuasion campaign label: PA-P4-baseline-R1
-Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_11
+Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_14
 Candidate campaign label: CA-P4-baseline-R1
-Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_11
+Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_14
 Boundary review: candidate-persona-fidelity-deviation
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
