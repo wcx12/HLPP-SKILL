@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
@@ -2828,6 +2829,226 @@ def _validate_finalized_raw_history(
     return failures
 
 
+def _validate_evidence_timestamp_history(
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+) -> list[str]:
+    """Validate the UTC partial order of immutable campaign evidence."""
+    failures: list[str] = []
+    anomaly_index = f"{campaign_relative}/anomalies/index.md"
+    resolution_index = f"{campaign_relative}/anomalies/resolutions/index.md"
+    if (
+        repo.blob(legacy_anchor, anomaly_index) is None
+        and repo.blob(legacy_anchor, resolution_index) is None
+        and repo.blob(legacy_anchor, f"{campaign_relative}/anomalies/A001.md")
+        is None
+    ):
+        return failures
+
+    commits = repo.ancestry_commits(legacy_anchor)
+    commit_set = set(commits)
+    trees = {
+        commit: _tree_blob_oids(repo, commit, campaign_relative)
+        for commit in commits
+    }
+    parents = {
+        commit: tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commit_set
+        )
+        for commit in commits
+    }
+
+    @lru_cache(maxsize=None)
+    def object_blob(oid: str) -> bytes:
+        return repo.bytes("cat-file", "blob", oid)
+
+    def committed_blob(commit: str, path: str) -> bytes | None:
+        oid = trees[commit].get(path)
+        return object_blob(oid) if oid is not None else None
+
+    @lru_cache(maxsize=None)
+    def first_add(path: str) -> str | None:
+        additions: list[str] = []
+        for commit in commits[1:]:
+            if path not in trees[commit]:
+                continue
+            if parents[commit] and all(
+                path not in trees[parent] for parent in parents[commit]
+            ):
+                additions.append(commit)
+        return additions[0] if len(additions) == 1 else None
+
+    def parse_timestamp(value: str, context: str) -> datetime | None:
+        try:
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ValueError("naive timestamp")
+            return parsed.astimezone(timezone.utc)
+        except (OverflowError, TypeError, ValueError):
+            failures.append(
+                f"{context} must be a timezone-aware ISO-8601 timestamp"
+            )
+            return None
+
+    @lru_cache(maxsize=None)
+    def committer_time(commit: str, context: str) -> datetime | None:
+        try:
+            return repo.committer_time(commit)
+        except (GitCommandError, OverflowError, UnicodeDecodeError, ValueError):
+            failures.append(
+                f"{context} Git committer timestamp must be timezone-aware ISO-8601"
+            )
+            return None
+
+    def row_fields(row: bytes) -> list[str]:
+        return [
+            field.strip()
+            for field in row.decode("utf-8", errors="strict")
+            .strip()
+            .strip("|")
+            .split("|")
+        ]
+
+    head = commits[-1]
+    anomaly_times: dict[str, datetime] = {}
+    anomaly_blob = committed_blob(head, anomaly_index)
+    if anomaly_blob is not None:
+        for row in _anomaly_event_row_bytes(anomaly_blob):
+            fields = row_fields(row)
+            if len(fields) != 7:
+                continue
+            anomaly_id, timestamp_text = fields[0], fields[3]
+            timestamp = parse_timestamp(
+                timestamp_text, f"anomaly {anomaly_id} timestamp"
+            )
+            if timestamp is not None:
+                anomaly_times[anomaly_id] = timestamp
+            if anomaly_id in {"A001", "A002", "A003", "A004"}:
+                continue
+            addition = first_add(f"{campaign_relative}/anomalies/{anomaly_id}.md")
+            if addition is None or timestamp is None:
+                continue
+            added_at = committer_time(addition, f"anomaly {anomaly_id} first-add")
+            if added_at is not None and timestamp > added_at:
+                failures.append(
+                    f"anomaly {anomaly_id} timestamp must not be later than A first-add committer time"
+                )
+
+    raw_directory = f"{campaign_relative}/transcripts/raw"
+    raw_history: dict[str, tuple[datetime, datetime]] = {}
+    for raw_id in sorted(expected_raw_ids()):
+        path = f"{raw_directory}/{raw_id}.md"
+        addition = first_add(path)
+        if addition is None:
+            continue
+        blob = committed_blob(addition, path)
+        if blob is None:
+            continue
+        try:
+            timestamp_text = parse_frontmatter(
+                blob.decode("utf-8", errors="strict")
+            ).get("timestamp", "")
+        except UnicodeDecodeError:
+            timestamp_text = ""
+        raw_time = parse_timestamp(timestamp_text, f"{raw_id} raw timestamp")
+        added_at = committer_time(addition, f"{raw_id} raw first-add")
+        if raw_time is None or added_at is None:
+            continue
+        raw_history[raw_id] = (raw_time, added_at)
+        if raw_time > added_at:
+            failures.append(
+                f"{raw_id} raw timestamp must not be later than raw first-add committer time"
+            )
+
+    resolution_index_times: dict[str, tuple[str, datetime | None]] = {}
+    resolution_blob = committed_blob(head, resolution_index)
+    if resolution_blob is not None:
+        for row in resolution_blob.splitlines():
+            if re.fullmatch(rb"\| R\d{3} \|.*\|", row) is None:
+                continue
+            fields = row_fields(row)
+            if len(fields) != 7:
+                continue
+            resolution_id, timestamp_text = fields[0], fields[4]
+            resolution_index_times[resolution_id] = (
+                timestamp_text,
+                parse_timestamp(
+                    timestamp_text,
+                    f"resolution {resolution_id} index timestamp",
+                ),
+            )
+
+    resolution_directory = f"{campaign_relative}/anomalies/resolutions"
+    resolution_paths = sorted(
+        {
+            path
+            for tree in trees.values()
+            for path in tree
+            if re.fullmatch(
+                rf"{re.escape(resolution_directory)}/R\d{{3}}\.md", path
+            )
+        }
+    )
+    for path in resolution_paths:
+        resolution_id = Path(path).stem
+        addition = first_add(path)
+        if addition is None:
+            continue
+        blob = committed_blob(addition, path)
+        if blob is None:
+            continue
+        try:
+            text = blob.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            text = ""
+
+        def unique_field(name: str) -> str:
+            matches = re.findall(rf"(?m)^{re.escape(name)}: (\S+)$", text)
+            return matches[0] if len(matches) == 1 else ""
+
+        anomaly_id = unique_field("Anomaly ID")
+        raw_id = unique_field("Base raw ID")
+        record_timestamp_text = unique_field("Resolution timestamp")
+        parse_timestamp(
+            record_timestamp_text,
+            f"resolution {resolution_id} record timestamp",
+        )
+        index_timestamp_text, index_time = resolution_index_times.get(
+            resolution_id, ("", None)
+        )
+        if index_timestamp_text != record_timestamp_text:
+            failures.append(
+                f"resolution {resolution_id} index and record timestamps must be equal"
+            )
+        added_at = committer_time(addition, f"resolution {resolution_id} first-add")
+        if index_time is None:
+            continue
+        anomaly_time = anomaly_times.get(anomaly_id)
+        if anomaly_time is not None and anomaly_time > index_time:
+            failures.append(
+                f"resolution {resolution_id} anomaly timestamp must not be later than resolution timestamp"
+            )
+        raw_times = raw_history.get(raw_id)
+        if raw_times is not None:
+            raw_time, raw_added_at = raw_times
+            if raw_time > index_time:
+                failures.append(
+                    f"resolution {resolution_id} raw timestamp must not be later than resolution timestamp"
+                )
+            if raw_added_at > index_time:
+                failures.append(
+                    f"resolution {resolution_id} raw first-add committer time must not be later than resolution timestamp"
+                )
+        if added_at is not None and index_time > added_at:
+            failures.append(
+                f"resolution {resolution_id} timestamp must not be later than R first-add committer time"
+            )
+    return failures
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
@@ -2945,6 +3166,13 @@ def _validate_campaign_state(
                     campaign_relative,
                     legacy_anchor,
                     phase=phase,
+                )
+            )
+            failures.extend(
+                _validate_evidence_timestamp_history(
+                    repo,
+                    campaign_relative,
+                    legacy_anchor,
                 )
             )
         except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:

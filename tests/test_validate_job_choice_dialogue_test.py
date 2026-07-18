@@ -45,10 +45,19 @@ def _legacy_git(root: Path, *arguments: str) -> str:
     ).strip()
 
 
-def _legacy_commit(root: Path, message: str, *paths: str) -> str:
+def _legacy_commit(
+    root: Path, message: str, *paths: str, timestamp: str | None = None
+) -> str:
     subprocess.run(["git", "add", "--", *paths], cwd=root, check=True)
+    environment = os.environ.copy()
+    if timestamp is not None:
+        environment["GIT_AUTHOR_DATE"] = timestamp
+        environment["GIT_COMMITTER_DATE"] = timestamp
     subprocess.run(
-        ["git", "commit", "-q", "-m", message], cwd=root, check=True
+        ["git", "commit", "-q", "-m", message],
+        cwd=root,
+        env=environment,
+        check=True,
     )
     return _legacy_git(root, "rev-parse", "HEAD")
 
@@ -293,11 +302,13 @@ def _raw_history_body(
     raw_id: str = "P1-baseline-R1",
     attempt_id: str = "P1-baseline-R1",
     marker: str = "finalized",
+    timestamp: str = "2026-07-17T01:00:00+08:00",
 ) -> bytes:
     return (
         "---\n"
         f"experiment_id: {raw_id}\n"
         f"attempt_id: {attempt_id}\n"
+        f"timestamp: {timestamp}\n"
         "---\n\n"
         f"# {marker}\n"
     ).encode("utf-8")
@@ -358,6 +369,7 @@ def add_raw_resolution(
     resolution_id: str = "R001",
     valid_attempt_id: str = "P1-baseline-R1",
     raw_sha256: str | None = None,
+    timestamp: str = "2026-07-17T01:00:00+08:00",
 ) -> tuple[Path, Path]:
     directory = campaign / "anomalies" / "resolutions"
     record = directory / f"{resolution_id}.md"
@@ -372,13 +384,15 @@ def add_raw_resolution(
         f"Valid attempt ID: {valid_attempt_id}\n"
         "Raw repo path: evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md\n"
         f"Raw SHA-256: {digest}\n"
-        "Resolution timestamp: 2026-07-17T10:00:00+08:00\n",
+        f"Resolution timestamp: {timestamp}\n",
         encoding="utf-8",
         newline="\n",
     )
     index.write_bytes(
         index.read_bytes()
-        + _event_row_bytes("R", resolution_id)
+        + _event_row_bytes("R", resolution_id).replace(
+            b"2026-07-17T10:00:00+08:00", timestamp.encode("utf-8")
+        )
     )
     return record, index
 
@@ -394,6 +408,18 @@ def validate_finalized_raw_history_fixture(
         campaign.relative_to(repo.root).as_posix(),
         anchor,
         phase=phase,
+    )
+
+
+def validate_timestamp_history_fixture(campaign: Path, anchor: str) -> list[str]:
+    validation = getattr(validator, "_validate_evidence_timestamp_history", None)
+    if validation is None:
+        return []
+    repo = GitRepo.discover(campaign)
+    return validation(
+        repo,
+        campaign.relative_to(repo.root).as_posix(),
+        anchor,
     )
 
 
@@ -4952,6 +4978,212 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     ),
                     failures,
                 )
+
+    def test_git_and_event_timestamp_partial_order(self) -> None:
+        equal = "2026-07-16T17:00:00+00:00"
+
+        def resolution_history(
+            root: Path,
+            *,
+            raw_time: str = "2026-07-16T13:00:00-04:00",
+            raw_commit_time: str = "2026-07-17T02:00:00+09:00",
+            resolution_time: str = "2026-07-17T01:00:00+08:00",
+            resolution_record_time: str | None = None,
+            resolution_commit_time: str = equal,
+        ) -> tuple[Path, str]:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(root)
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body(timestamp=raw_time))
+            _legacy_commit(
+                repository,
+                "timestamped raw",
+                raw.relative_to(repository).as_posix(),
+                timestamp=raw_commit_time,
+            )
+            record, index = add_raw_resolution(
+                campaign,
+                raw,
+                timestamp=resolution_record_time or resolution_time,
+            )
+            if resolution_record_time is not None:
+                index.write_bytes(
+                    index.read_bytes().replace(
+                        resolution_record_time.encode("utf-8"),
+                        resolution_time.encode("utf-8"),
+                    )
+                )
+            _legacy_commit(
+                repository,
+                "timestamped resolution",
+                record.relative_to(repository).as_posix(),
+                index.relative_to(repository).as_posix(),
+                timestamp=resolution_commit_time,
+            )
+            return campaign, anchor
+
+        equality_fragments = (
+            "anomaly timestamp must not be later than resolution timestamp",
+            "raw timestamp must not be later than resolution timestamp",
+            "raw first-add committer time must not be later than resolution timestamp",
+            "raw timestamp must not be later than raw first-add committer time",
+            "resolution timestamp must not be later than R first-add committer time",
+            "resolution index and record timestamps must be equal",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = resolution_history(Path(directory))
+            failures = validate_timestamp_history_fixture(campaign, anchor)
+            self.assertFalse(
+                any(fragment in failure for fragment in equality_fragments for failure in failures),
+                failures,
+            )
+
+        resolution_cases = (
+            (
+                "anomaly_time_le_r_time",
+                {"resolution_time": "2026-07-16T16:59:59+00:00"},
+                "anomaly timestamp must not be later than resolution timestamp",
+            ),
+            (
+                "raw_time_le_r_time",
+                {
+                    "raw_time": "2026-07-16T17:00:01+00:00",
+                    "raw_commit_time": "2026-07-16T17:00:01+00:00",
+                },
+                "raw timestamp must not be later than resolution timestamp",
+            ),
+            (
+                "raw_add_time_le_r_time",
+                {"raw_commit_time": "2026-07-16T17:00:01+00:00"},
+                "raw first-add committer time must not be later than resolution timestamp",
+            ),
+            (
+                "raw_time_le_raw_add_time",
+                {
+                    "raw_time": "2026-07-16T17:00:01+00:00",
+                    "resolution_time": "2026-07-16T17:00:01+00:00",
+                    "resolution_commit_time": "2026-07-16T17:00:01+00:00",
+                },
+                "raw timestamp must not be later than raw first-add committer time",
+            ),
+            (
+                "r_time_le_r_add_time",
+                {"resolution_time": "2026-07-16T17:00:01+00:00"},
+                "resolution R001 timestamp must not be later than R first-add committer time",
+            ),
+            (
+                "r_index_time_eq_r_record_time",
+                {"resolution_record_time": "2026-07-16T17:00:01+00:00"},
+                "resolution R001 index and record timestamps must be equal",
+            ),
+        )
+        for name, overrides, expected in resolution_cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = resolution_history(Path(directory), **overrides)
+                failures = validate_timestamp_history_fixture(campaign, anchor)
+                self.assertTrue(any(expected in failure for failure in failures), failures)
+
+        for name, event_time, commit_time, expected in (
+            (
+                "new_a_same_second_equality",
+                "2026-07-17T10:00:00+08:00",
+                "2026-07-17T02:00:00+00:00",
+                False,
+            ),
+            (
+                "new_a_one_second_clock_rollback",
+                "2026-07-17T10:00:01+08:00",
+                "2026-07-17T02:00:00+00:00",
+                True,
+            ),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                record, index = add_event_pair(campaign, "A", "A005")
+                index.write_bytes(
+                    index.read_bytes().replace(
+                        b"2026-07-17T10:00:00+08:00", event_time.encode("utf-8")
+                    )
+                )
+                _legacy_commit(
+                    repository,
+                    "timestamped A005",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                    timestamp=commit_time,
+                )
+                failures = validate_timestamp_history_fixture(campaign, anchor)
+                matched = any(
+                    "anomaly A005 timestamp must not be later than A first-add committer time"
+                    in failure
+                    for failure in failures
+                )
+                self.assertEqual(expected, matched, failures)
+
+        malformed_cases = (
+            ("raw_naive", {"raw_time": "2026-07-16T17:00:00"}, "raw timestamp"),
+            ("raw_malformed", {"raw_time": "not-a-time"}, "raw timestamp"),
+            (
+                "resolution_index_naive",
+                {
+                    "resolution_time": "2026-07-16T17:00:00",
+                    "resolution_record_time": equal,
+                },
+                "resolution R001 index timestamp",
+            ),
+            (
+                "resolution_record_malformed",
+                {"resolution_record_time": "not-a-time"},
+                "resolution R001 record timestamp",
+            ),
+        )
+        for name, overrides, context in malformed_cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = resolution_history(Path(directory), **overrides)
+                failures = validate_timestamp_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any(context in failure and "timezone-aware ISO-8601" in failure for failure in failures),
+                    failures,
+                )
+
+        with self.subTest(name="anomaly_naive"), tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            record, index = add_event_pair(campaign, "A", "A005")
+            index.write_bytes(
+                index.read_bytes().replace(
+                    b"2026-07-17T10:00:00+08:00", b"2026-07-17T10:00:00"
+                )
+            )
+            _legacy_commit(
+                repository,
+                "naive A005",
+                record.relative_to(repository).as_posix(),
+                index.relative_to(repository).as_posix(),
+                timestamp=equal,
+            )
+            failures = validate_timestamp_history_fixture(campaign, anchor)
+            self.assertTrue(
+                any(
+                    "anomaly A005 timestamp" in failure
+                    and "timezone-aware ISO-8601" in failure
+                    for failure in failures
+                ),
+                failures,
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = resolution_history(Path(directory))
+            with patch.object(
+                GitRepo,
+                "committer_time",
+                side_effect=ValueError("synthetic malformed committer time"),
+            ):
+                failures = validate_timestamp_history_fixture(campaign, anchor)
+            self.assertTrue(
+                any("Git committer timestamp" in failure for failure in failures),
+                failures,
+            )
 
 
 if __name__ == "__main__":
