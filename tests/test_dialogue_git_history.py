@@ -433,6 +433,52 @@ class DialogueGitHistoryTests(unittest.TestCase):
                 any("replace ref" in failure for failure in failures), failures
             )
 
+    def test_dangling_packed_replace_ref_fails_helper_checkout_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            make_repo(root, autocrlf="true")
+            (root / ".gitattributes").write_bytes(b"campaign/** text eol=lf\n")
+            run_git(root, "add", "--", ".gitattributes")
+            commit_file(
+                root,
+                "campaign/item.md",
+                b"item\n",
+                "trusted campaign",
+                "2026-07-17T01:00:00+00:00",
+            )
+            (root / ".git" / "packed-refs").write_text(
+                "# pack-refs with: peeled fully-peeled sorted\n"
+                + "0" * 40
+                + " refs/replace/"
+                + "2" * 40
+                + "\n",
+                encoding="ascii",
+                newline="\n",
+            )
+
+            with self.assertRaises(GitCommandError):
+                GitRepo.discover(root).require_no_replace_refs()
+            failures = verify_checkout(root, "campaign")
+            self.assertTrue(
+                any("trusted Git history" in failure for failure in failures), failures
+            )
+            cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("verify_dialogue_checkout_bytes.py")),
+                    "--root",
+                    str(root),
+                    "--campaign",
+                    "campaign",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(1, cli.returncode)
+            self.assertIn(b"trusted Git history", cli.stdout)
+            self.assertNotIn(b"Traceback", cli.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

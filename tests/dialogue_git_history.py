@@ -276,13 +276,19 @@ class GitRepo:
         return self._parse_attributes(completed.stdout, relative_paths)
 
     def replace_refs(self) -> tuple[str, ...]:
-        return tuple(
-            line
-            for line in self.text(
-                "for-each-ref", "--format=%(refname)", "refs/replace/"
-            ).splitlines()
-            if line
+        args = (
+            "for-each-ref",
+            "--format=%(refname) %(objecttype)",
+            "refs/replace/",
         )
+        completed = self._run(*args)
+        if completed.stderr:
+            raise GitCommandError(args, completed.returncode, completed.stderr)
+        try:
+            lines = completed.stdout.decode("utf-8", errors="strict").splitlines()
+        except UnicodeDecodeError as error:
+            raise ValueError("Git replace-ref inventory is not valid UTF-8") from error
+        return tuple(line.split(" ", 1)[0] for line in lines if line)
 
     def require_no_replace_refs(self) -> None:
         refs = self.replace_refs()

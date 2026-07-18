@@ -1412,6 +1412,28 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 any("replace ref" in failure for failure in failures), failures
             )
 
+    def test_validator_rejects_dangling_packed_replace_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            (repository / ".git" / "packed-refs").write_text(
+                "# pack-refs with: peeled fully-peeled sorted\n"
+                + "0" * 40
+                + " refs/replace/"
+                + "2" * 40
+                + "\n",
+                encoding="ascii",
+                newline="\n",
+            )
+
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("trusted Git history" in failure for failure in failures), failures
+            )
+
     def test_global_attribute_configuration_is_excluded_from_trusted_query(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
