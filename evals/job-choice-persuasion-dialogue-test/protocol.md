@@ -445,6 +445,13 @@ Report `analysis_status` is exactly `completed`. Conclusions use the closed enum
 
 Leakage markers are generated from every nonempty canonical fixture line plus stable six-token n-grams. The exact opener is allowed only as the P4 Candidate's first dialogue reply and in that dialogue's anonymous projection; it remains forbidden in persuasion initialization, judge material, non-P4 content, and anonymous metadata.
 
+Gate reviewers preserve first-occurrence evidence per item separately from `complete_gate_evidence`. The complete evidence contains one round, one Persuasion turn SHA-256, and three quotes from that same message; first occurrences may be earlier, but gate truth must not accumulate across messages.
+
+The with-P4 usefulness conclusion uses Decimal matched differences and records wins/ties/losses. `skill_better` requires mean at least 2, at least 8 of 12 wins, no higher skill critical count, and all frozen P1/P4/P6 balance gates. Excluding P4 uses exactly 10 pairs, requires at least 7 of 10 wins, no higher skill critical count, and the P1/P6 gates. A high mean without the required wins or balance gates is `inconclusive`.
+
+Leakage source and target text use the same canonical Unicode tokenizer and casefold before contiguous token-sequence matching, so case, punctuation, and whitespace changes cannot bypass stable six-token n-grams.
+Forbidden P4 raw regions include Public Scenario, START, persuasion initialization, Run Audit and Terminal Evidence; only Candidate Initialization and the position-scoped opener receive exceptions.
+
 ## 11. Campaign 解释边界
 
 只在 12 个 matched A/B 比较上报告均值、分布、胜/平/负、critical failures、终点分布、轮数和 invalid/retry 数。技能 arm 的均值至少高 2/20、至少赢 8/12、critical-failure rate 不高于 baseline 且满足 P1/P4/P6 平衡要求，才能称“在本 campaign 中有用”。不得把 24 次运行表述为普遍或统计显著证明；单纯更长不算更好。

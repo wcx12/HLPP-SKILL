@@ -727,3 +727,10 @@ Each reviewer and any adjudicator records `complete_gate_round`; it is valid onl
 Report `analysis_status` is exactly `completed`. Conclusions use the closed enum `skill_better`, `baseline_better`, `no_material_difference`, or `inconclusive`. All effects and P4 row scores are mechanically recomputed from the frozen anonymization map and Final scores, while disclosure rows and summaries are recomputed from each raw gate final.
 
 Leakage markers are generated from every nonempty canonical fixture line plus stable six-token n-grams. The exact opener is allowed only as the P4 Candidate's first dialogue reply and in that dialogue's anonymous projection; it remains forbidden in persuasion initialization, judge material, non-P4 content, and anonymous metadata.
+
+Gate reviewers preserve first-occurrence evidence per item separately from `complete_gate_evidence`. The complete evidence contains one round, one Persuasion turn SHA-256, and three quotes from that same message; first occurrences may be earlier, but gate truth must not accumulate across messages.
+
+The with-P4 usefulness conclusion uses Decimal matched differences and records wins/ties/losses. `skill_better` requires mean at least 2, at least 8 of 12 wins, no higher skill critical count, and all frozen P1/P4/P6 balance gates. Excluding P4 uses exactly 10 pairs, requires at least 7 of 10 wins, no higher skill critical count, and the P1/P6 gates. A high mean without the required wins or balance gates is `inconclusive`.
+
+Leakage source and target text use the same canonical Unicode tokenizer and casefold before contiguous token-sequence matching, so case, punctuation, and whitespace changes cannot bypass stable six-token n-grams.
+Forbidden P4 raw regions include Public Scenario, START, persuasion initialization, Run Audit and Terminal Evidence; only Candidate Initialization and the position-scoped opener receive exceptions.

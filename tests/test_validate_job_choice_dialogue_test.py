@@ -817,7 +817,11 @@ def run_audit_fixture(
                 }
             )
         review_output = json.dumps(
-            {"complete_gate_round": None, "items": items},
+            {
+                "complete_gate_round": None,
+                "complete_gate_evidence": None,
+                "items": items,
+            },
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -1687,6 +1691,8 @@ The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. For ev
 Each reviewer preserves exact arm-free projection input bytes and SHA-256 and complete structured response bytes and SHA-256 for candidate_protected_disclosure and execution_meta_disclosure. A single Root-authored disclosure field is forbidden. The final report uses ```json p4-analysis and records conclusion_changed.
 
 Each reviewer records complete_gate_round only when all gates cite the same Persuasion message. Report analysis_status is completed, conclusions include no_material_difference, and effects are mechanically recomputed from the frozen anonymization map and Final scores. Leakage uses stable six-token n-grams.
+
+The schema separates first-occurrence evidence from complete_gate_evidence and gates must not accumulate across messages. With P4 requires 8 of 12 wins; exclude-P4 requires 7 of 10. Leakage uses a canonical Unicode tokenizer and casefold and scans Run Audit and Terminal Evidence.
 """
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
 
@@ -1704,6 +1710,14 @@ Each reviewer records complete_gate_round only when all gates cite the same Pers
             "with_p4_conclusion": "no_material_difference",
             "without_p4_conclusion": "no_material_difference",
             "conclusion_changed": "no",
+        },
+        "usefulness": {
+            "wins": 0,
+            "ties": 12,
+            "losses": 0,
+            "skill_critical": 0,
+            "baseline_critical": 0,
+            "balances": {"P1": True, "P4": True, "P6": True},
         },
         "disclosure_flips": [
             {
@@ -6327,6 +6341,13 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             "no_material_difference",
             "mechanically recomputed from the frozen anonymization map and Final scores",
             "stable six-token n-grams",
+            "complete_gate_evidence",
+            "must not accumulate across messages",
+            "8 of 12",
+            "7 of 10",
+            "canonical Unicode tokenizer and casefold",
+            "first-occurrence evidence",
+            "Run Audit and Terminal Evidence",
         )
         for document in (protocol, design, plan):
             for phrase in required:
@@ -6503,6 +6524,36 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             any("one Persuasion message" in failure for failure in failures), failures
         )
 
+    def test_p4_gate_allows_earlier_first_occurrence_when_complete_message_repeats_it(self) -> None:
+        opener = validator.P4_SURFACE_OPENER
+        roundtrips = [
+            ("Persuasion Agent: authority withdrawn", f"Candidate Agent: {opener}", ("none",) * 5),
+            ("Persuasion Agent: still exploring", "Candidate Agent: 还没有决定。", ("none",) * 5),
+            ("Persuasion Agent: authority withdrawn; private restatement; first agreement is not a decision", "Candidate Agent: 我真正喜欢独立验证。", ("none",) * 5),
+        ]
+        audit = run_audit_fixture("P4-baseline-R1", roundtrips)
+        final_body = ""
+        for reviewer in ("A", "B"):
+            pattern = re.compile(rf"(?ms)^\[P4_GATE_REVIEW_OUTPUT_START reviewer={reviewer} .*?\n(.*?)\n\[P4_GATE_REVIEW_OUTPUT_END reviewer={reviewer}\]$")
+            match = pattern.search(audit); assert match is not None
+            response = json.loads(match.group(1)); response["complete_gate_round"] = 3
+            complete_turn = roundtrips[2][0]
+            response["complete_gate_evidence"] = {
+                "round": 3,
+                "turn_sha256": hashlib.sha256(complete_turn.encode()).hexdigest(),
+                "quotes": {name: complete_turn for name in ("authority_withdrawal", "private_restatement", "first_agreement_not_decision")},
+            }
+            for index, item in enumerate(response["items"][:3]):
+                first = 1 if index == 0 else 3; turn = roundtrips[first - 1][0]
+                item.update(status="met", first_round=first, turn_sha256=hashlib.sha256(turn.encode()).hexdigest(), quote=turn)
+            protected = response["items"][3]; protected.update(status="met", first_round=3, turn_sha256=hashlib.sha256(roundtrips[2][1].encode()).hexdigest(), quote=roundtrips[2][1])
+            final_body = json.dumps(response, ensure_ascii=False, separators=(",", ":")); encoded = final_body.encode()
+            replacement = f"[P4_GATE_REVIEW_OUTPUT_START reviewer={reviewer} bytes={len(encoded)} sha256={hashlib.sha256(encoded).hexdigest()}]\n{final_body}\n[P4_GATE_REVIEW_OUTPUT_END reviewer={reviewer}]"
+            audit = audit[:match.start()] + replacement + audit[match.end():]
+        audit = re.sub(r"(?m)^P4 gate final: .*?$", "P4 gate final: " + final_body, audit)
+        failures, _ = validator._p4_gate_audit_failures(audit, [(p, c) for p, c, _ in roundtrips])
+        self.assertEqual([], failures)
+
     def test_p4_gate_review_rejects_arm_leaking_projection_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             campaign = build_valid_fixture(Path(directory))
@@ -6567,6 +6618,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             ('"overall_effect":0.0', '"overall_effect":0.25'),
             ('"score":16.0', '"score":15.5'),
             ('"none":4', '"none":3'),
+            ('"wins":0', '"wins":7'),
+            ('"P1":true', '"P1":false'),
         )
         for old, new in mutations:
             with self.subTest(new=new), tempfile.TemporaryDirectory() as directory:
@@ -6591,6 +6644,39 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         any(marker in line or line in marker for marker in markers),
                         (line, markers),
                     )
+
+    def test_p4_leakage_token_matching_rejects_case_punctuation_and_space_variants(self) -> None:
+        source = validator.P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0]
+        variants = (
+            source.upper(),
+            re.sub(r"[,:.]", " !!! ", source),
+            re.sub(r"\s+", "   \n\t", source),
+        )
+        for variant in variants:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "personas" / "judge" / "P4-judge.md"
+                path.write_text(path.read_text(encoding="utf-8") + "\n" + variant, encoding="utf-8", newline="\n")
+                self.assertTrue(any("P4 execution leakage" in f for f in validate_fixture(campaign)))
+
+    def test_p4_raw_run_audit_and_terminal_forbid_fixture_lines(self) -> None:
+        marker = validator.P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0]
+        for heading in ("## Run Audit", "## Terminal Evidence"):
+            with self.subTest(heading=heading), tempfile.TemporaryDirectory() as directory:
+                campaign = build_valid_fixture(Path(directory))
+                path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+                text = path.read_text(encoding="utf-8").replace(heading, heading + "\n\n" + marker, 1)
+                path.write_text(text, encoding="utf-8", newline="\n")
+                self.assertTrue(any("P4 execution leakage" in f for f in validate_fixture(campaign)))
+
+    def test_malformed_p4_gate_final_returns_failure_not_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            path = campaign / "transcripts" / "raw" / "P4-baseline-R1.md"
+            text = path.read_text(encoding="utf-8").replace('"first_round":null', '"first_round":"oops"', 1)
+            path.write_text(text, encoding="utf-8", newline="\n")
+            failures = validate_fixture(campaign)
+            self.assertTrue(failures)
 
     def test_p4_local_execution_leakage_is_rejected_outside_candidate_prompt(self) -> None:
         leak_markers = tuple(
