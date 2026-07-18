@@ -289,6 +289,114 @@ def add_event_pair(
     return record, index
 
 
+def _raw_history_body(
+    raw_id: str = "P1-baseline-R1",
+    attempt_id: str = "P1-baseline-R1",
+    marker: str = "finalized",
+) -> bytes:
+    return (
+        "---\n"
+        f"experiment_id: {raw_id}\n"
+        f"attempt_id: {attempt_id}\n"
+        "---\n\n"
+        f"# {marker}\n"
+    ).encode("utf-8")
+
+
+def _activate_legacy_fixture(campaign: Path) -> None:
+    repository = campaign.parents[1]
+    index = campaign / "anomalies" / "index.md"
+    protocol = campaign / "protocol.md"
+    index.write_bytes(
+        validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS)
+    )
+    protocol.write_bytes(
+        b"# Protocol\n\n"
+        + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+        + validator.ANOMALY_INDEX_V3_SCAFFOLD
+        + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+    )
+    _legacy_commit(
+        repository,
+        "activate raw history fixture",
+        index.relative_to(repository).as_posix(),
+        protocol.relative_to(repository).as_posix(),
+    )
+
+
+def build_finalized_raw_history_fixture(
+    root: Path, *, pre_anchor_raw_cycle: bool = False
+) -> tuple[Path, str, Path]:
+    campaign, anchor = build_legacy_history_fixture(root, activate=False)
+    repository = campaign.parents[1]
+    raw = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    if pre_anchor_raw_cycle:
+        raw.write_bytes(_raw_history_body(marker="legacy pre-anchor"))
+        _legacy_commit(
+            repository,
+            "legacy raw add",
+            raw.relative_to(repository).as_posix(),
+        )
+        raw.unlink()
+        _legacy_commit(
+            repository,
+            "legacy raw delete",
+            raw.relative_to(repository).as_posix(),
+        )
+        marker = repository / ".raw-history-anchor"
+        marker.write_text("post-legacy trust root\n", encoding="utf-8", newline="\n")
+        anchor = _legacy_commit(repository, "raw history anchor", marker.name)
+    _activate_legacy_fixture(campaign)
+    return campaign, anchor, raw
+
+
+def add_raw_resolution(
+    campaign: Path,
+    raw: Path,
+    *,
+    resolution_id: str = "R001",
+    valid_attempt_id: str = "P1-baseline-R1",
+    raw_sha256: str | None = None,
+) -> tuple[Path, Path]:
+    directory = campaign / "anomalies" / "resolutions"
+    record = directory / f"{resolution_id}.md"
+    index = directory / "index.md"
+    digest = raw_sha256 or hashlib.sha256(raw.read_bytes()).hexdigest()
+    record.write_text(
+        f"# {resolution_id}\n\n"
+        "Event type: dialogue-attempt-resolution\n"
+        f"Resolution ID: {resolution_id}\n"
+        "Anomaly ID: A001\n"
+        "Base raw ID: P1-baseline-R1\n"
+        f"Valid attempt ID: {valid_attempt_id}\n"
+        "Raw repo path: evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md\n"
+        f"Raw SHA-256: {digest}\n"
+        "Resolution timestamp: 2026-07-17T10:00:00+08:00\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    index.write_bytes(
+        index.read_bytes()
+        + _event_row_bytes("R", resolution_id)
+    )
+    return record, index
+
+
+def validate_finalized_raw_history_fixture(
+    campaign: Path,
+    anchor: str,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+) -> list[str]:
+    repo = GitRepo.discover(campaign)
+    return validator._validate_finalized_raw_history(
+        repo,
+        campaign.relative_to(repo.root).as_posix(),
+        anchor,
+        phase=phase,
+    )
+
+
 FROZEN_ANONYMIZATION_MAP = {
     "T01": "P4-skill-R2",
     "T02": "P1-baseline-R1",
@@ -4446,6 +4554,217 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 failures = validate_event_history_fixture(campaign, anchor)
                 self.assertTrue(
                     any("serialized prefix chain" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_finalized_raw_anchor_is_first_post_anchor_add(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(
+                Path(directory), pre_anchor_raw_cycle=True
+            )
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body())
+            raw_commit = _legacy_commit(
+                repository,
+                "finalize post-anchor raw",
+                raw.relative_to(repository).as_posix(),
+            )
+            self.assertEqual([], validate_finalized_raw_history_fixture(campaign, anchor))
+            relative_raw = raw.relative_to(repository).as_posix()
+            self.assertEqual(
+                raw_commit,
+                GitRepo.discover(repository).first_post_anchor_add(anchor, relative_raw),
+            )
+
+            subprocess.run(
+                ["git", "checkout", "-q", "-b", "resolution-branch"],
+                cwd=repository,
+                check=True,
+            )
+            record, index = add_raw_resolution(campaign, raw)
+            _legacy_commit(
+                repository,
+                "anchor resolution on branch",
+                record.relative_to(repository).as_posix(),
+                index.relative_to(repository).as_posix(),
+            )
+            resolution_head = _legacy_git(repository, "rev-parse", "HEAD")
+            subprocess.run(
+                ["git", "checkout", "-q", "-b", "main-after-raw", raw_commit],
+                cwd=repository,
+                check=True,
+            )
+            marker = repository / "merge-marker.txt"
+            marker.write_text("parallel non-evidence work\n", encoding="utf-8", newline="\n")
+            _legacy_commit(repository, "parallel work", marker.name)
+            subprocess.run(
+                ["git", "merge", "-q", "--no-edit", resolution_head],
+                cwd=repository,
+                check=True,
+            )
+            self.assertEqual([], validate_finalized_raw_history_fixture(campaign, anchor))
+
+    def test_finalized_raw_exists_with_one_blob_in_every_descendant(self) -> None:
+        for mutation in (
+            "modify",
+            "change-revert",
+            "delete",
+            "rename",
+            "merge-change-revert",
+        ):
+            with (
+                self.subTest(mutation=mutation),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                original = _raw_history_body()
+                raw.write_bytes(original)
+                raw_commit = _legacy_commit(
+                    repository,
+                    "finalize raw",
+                    raw.relative_to(repository).as_posix(),
+                )
+                if mutation == "modify":
+                    raw.write_bytes(_raw_history_body(marker="modified"))
+                    _legacy_commit(repository, "modify raw", raw.relative_to(repository).as_posix())
+                elif mutation == "change-revert":
+                    raw.write_bytes(_raw_history_body(marker="intermediate change"))
+                    _legacy_commit(repository, "change raw", raw.relative_to(repository).as_posix())
+                    raw.write_bytes(original)
+                    _legacy_commit(repository, "restore raw", raw.relative_to(repository).as_posix())
+                elif mutation == "delete":
+                    raw.unlink()
+                    _legacy_commit(repository, "delete raw", raw.relative_to(repository).as_posix())
+                elif mutation == "rename":
+                    renamed = raw.with_name("P1-baseline-R1-renamed.md")
+                    raw.rename(renamed)
+                    _legacy_commit(repository, "rename raw", raw.parent.relative_to(repository).as_posix())
+                else:
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "raw-side", raw_commit],
+                        cwd=repository,
+                        check=True,
+                    )
+                    raw.write_bytes(_raw_history_body(marker="side mutation"))
+                    _legacy_commit(repository, "side mutate raw", raw.relative_to(repository).as_posix())
+                    raw.write_bytes(original)
+                    _legacy_commit(repository, "side restore raw", raw.relative_to(repository).as_posix())
+                    side = _legacy_git(repository, "rev-parse", "HEAD")
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "raw-main", raw_commit],
+                        cwd=repository,
+                        check=True,
+                    )
+                    marker = repository / "other.txt"
+                    marker.write_text("merge\n", encoding="utf-8", newline="\n")
+                    _legacy_commit(repository, "other branch", marker.name)
+                    subprocess.run(
+                        ["git", "merge", "-q", "--no-edit", side],
+                        cwd=repository,
+                        check=True,
+                    )
+                failures = validate_finalized_raw_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("finalized raw lifetime" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_later_readd_cannot_replace_finalized_raw_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body())
+            _legacy_commit(repository, "first finalized add", raw.relative_to(repository).as_posix())
+            raw.unlink()
+            _legacy_commit(repository, "remove finalized raw", raw.relative_to(repository).as_posix())
+            raw.write_bytes(_raw_history_body(marker="later replacement"))
+            _legacy_commit(repository, "later raw readd", raw.relative_to(repository).as_posix())
+            failures = validate_finalized_raw_history_fixture(campaign, anchor)
+            self.assertTrue(
+                any("exactly one post-anchor first-add" in failure for failure in failures),
+                failures,
+            )
+
+    def test_coordinated_raw_and_r_rewrite_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            raw.write_bytes(_raw_history_body())
+            _legacy_commit(repository, "finalize raw", raw.relative_to(repository).as_posix())
+            record, index = add_raw_resolution(campaign, raw)
+            _legacy_commit(
+                repository,
+                "anchor resolution",
+                record.relative_to(repository).as_posix(),
+                index.relative_to(repository).as_posix(),
+            )
+            raw.write_bytes(_raw_history_body(marker="coordinated replacement"))
+            replacement_digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+            record.write_text(
+                record.read_text(encoding="utf-8").replace(
+                    re.search(
+                        r"(?m)^Raw SHA-256: ([0-9a-f]{64})$",
+                        record.read_text(encoding="utf-8"),
+                    ).group(1),
+                    replacement_digest,
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            _legacy_commit(
+                repository,
+                "coordinated raw and resolution rewrite",
+                raw.relative_to(repository).as_posix(),
+                record.relative_to(repository).as_posix(),
+            )
+            failures = validate_finalized_raw_history_fixture(campaign, anchor)
+            failures.extend(validate_event_history_fixture(campaign, anchor))
+            self.assertTrue(
+                any("finalized raw lifetime" in failure for failure in failures),
+                failures,
+            )
+            self.assertTrue(
+                any("immutable record lifetime" in failure for failure in failures),
+                failures,
+            )
+
+    def test_anchored_resolution_binds_finalized_raw_path_attempt_and_hash(self) -> None:
+        for mutation in ("attempt", "hash", "path"):
+            with (
+                self.subTest(mutation=mutation),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                raw.write_bytes(_raw_history_body(attempt_id="P1-baseline-R1-retry-1"))
+                _legacy_commit(repository, "finalize retry raw", raw.relative_to(repository).as_posix())
+                record, index = add_raw_resolution(
+                    campaign,
+                    raw,
+                    valid_attempt_id=(
+                        "P1-baseline-R1" if mutation == "attempt" else "P1-baseline-R1-retry-1"
+                    ),
+                    raw_sha256=("0" * 64 if mutation == "hash" else None),
+                )
+                if mutation == "path":
+                    record.write_text(
+                        record.read_text(encoding="utf-8").replace(
+                            "transcripts/raw/P1-baseline-R1.md",
+                            "transcripts/raw/P2-baseline-R1.md",
+                        ),
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+                _legacy_commit(
+                    repository,
+                    "anchor invalid resolution linkage",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                )
+                failures = validate_finalized_raw_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("anchored resolution" in failure for failure in failures),
                     failures,
                 )
 

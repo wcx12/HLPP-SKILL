@@ -2594,6 +2594,206 @@ def _validate_new_event_history(
     return failures
 
 
+def _raw_history_identity(blob: bytes | None) -> tuple[str, str] | None:
+    if blob is None:
+        return None
+    try:
+        frontmatter = parse_frontmatter(blob.decode("utf-8", errors="strict"))
+    except UnicodeDecodeError:
+        return None
+    raw_id = frontmatter.get("experiment_id", "")
+    attempt_id = frontmatter.get("attempt_id", "")
+    if raw_id not in expected_raw_ids():
+        return None
+    attempt_identity = _attempt_identity(attempt_id)
+    if attempt_identity is None or attempt_identity[0] != raw_id:
+        return None
+    return raw_id, attempt_id
+
+
+def _anchored_resolution_raw_link(
+    blob: bytes | None,
+) -> tuple[str, str, str, str] | None:
+    if blob is None:
+        return None
+    try:
+        text = blob.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    fields: dict[str, str] = {}
+    for name in ("Base raw ID", "Valid attempt ID", "Raw repo path", "Raw SHA-256"):
+        matches = re.findall(rf"(?m)^{re.escape(name)}: (\S+)$", text)
+        if len(matches) != 1:
+            return None
+        fields[name] = matches[0]
+    return (
+        fields["Base raw ID"],
+        fields["Valid attempt ID"],
+        fields["Raw repo path"],
+        fields["Raw SHA-256"],
+    )
+
+
+def _validate_finalized_raw_history(
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+    *,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+) -> list[str]:
+    """Anchor each finalized raw's one post-anchor lifetime and every R link."""
+    failures: list[str] = []
+    anomaly_index = f"{campaign_relative}/anomalies/index.md"
+    resolution_index = f"{campaign_relative}/anomalies/resolutions/index.md"
+    if (
+        repo.blob(legacy_anchor, anomaly_index) is None
+        and repo.blob(legacy_anchor, resolution_index) is None
+        and repo.blob(legacy_anchor, f"{campaign_relative}/anomalies/A001.md")
+        is None
+    ):
+        return failures
+
+    commits = repo.ancestry_commits(legacy_anchor)
+    commit_set = set(commits)
+    trees = {
+        commit: _tree_blob_oids(repo, commit, campaign_relative)
+        for commit in commits
+    }
+    parents = {
+        commit: tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commit_set
+        )
+        for commit in commits
+    }
+
+    @lru_cache(maxsize=None)
+    def object_blob(oid: str) -> bytes:
+        return repo.bytes("cat-file", "blob", oid)
+
+    def committed_blob(commit: str, path: str) -> bytes | None:
+        oid = trees[commit].get(path)
+        return object_blob(oid) if oid is not None else None
+
+    raw_directory = f"{campaign_relative}/transcripts/raw"
+    finalized: dict[str, tuple[str, bytes, str]] = {}
+    for raw_id in sorted(expected_raw_ids()):
+        path = f"{raw_directory}/{raw_id}.md"
+        versions = {commit: committed_blob(commit, path) for commit in commits}
+        post_anchor_present = any(
+            versions[commit] is not None for commit in commits[1:]
+        )
+        try:
+            cached = repo.index_blob(path)
+        except GitCommandError:
+            cached = None
+        try:
+            worktree = repo.worktree_bytes(path)
+        except (OSError, ValueError):
+            worktree = None
+
+        if not post_anchor_present:
+            pending = (
+                phase is ValidationPhase.PRECOMMIT
+                and versions[legacy_anchor] is None
+                and cached is not None
+                and worktree == cached
+            )
+            if not pending and (
+                versions[legacy_anchor] is not None
+                or cached is not None
+                or worktree is not None
+            ):
+                failures.append(
+                    f"{raw_id} FINAL finalized raw requires one post-anchor first-add"
+                )
+            continue
+
+        additions: list[str] = []
+        for commit in commits[1:]:
+            blob = versions[commit]
+            if blob is None:
+                continue
+            commit_parents = parents[commit]
+            if commit_parents and all(
+                versions[parent] is None for parent in commit_parents
+            ):
+                additions.append(commit)
+        if len(additions) != 1:
+            failures.append(
+                f"{raw_id} finalized raw requires exactly one post-anchor first-add"
+            )
+            continue
+        first_add = additions[0]
+        first_blob = versions[first_add]
+        assert first_blob is not None
+        if any(
+            repo.is_ancestor(first_add, commit) and blob != first_blob
+            for commit, blob in versions.items()
+        ):
+            failures.append(
+                f"{raw_id} finalized raw lifetime must preserve one blob in every descendant"
+            )
+        if cached != first_blob or worktree != first_blob:
+            failures.append(
+                f"{raw_id} finalized raw lifetime differs in index or worktree"
+            )
+        identity = _raw_history_identity(first_blob)
+        if identity is None or identity[0] != raw_id:
+            failures.append(
+                f"{raw_id} finalized raw anchor has invalid experiment or attempt identity"
+            )
+            continue
+        finalized[raw_id] = (first_add, first_blob, identity[1])
+
+    resolution_directory = f"{campaign_relative}/anomalies/resolutions"
+    resolution_paths = sorted(
+        {
+            path
+            for tree in trees.values()
+            for path in tree
+            if re.fullmatch(
+                rf"{re.escape(resolution_directory)}/R\d{{3}}\.md", path
+            )
+        }
+    )
+    for path in resolution_paths:
+        versions = {commit: committed_blob(commit, path) for commit in commits}
+        additions: list[str] = []
+        for commit in commits[1:]:
+            if versions[commit] is None:
+                continue
+            commit_parents = parents[commit]
+            if commit_parents and all(
+                versions[parent] is None for parent in commit_parents
+            ):
+                additions.append(commit)
+        if len(additions) != 1:
+            failures.append(
+                f"anchored resolution raw linkage requires one R first-add: {path}"
+            )
+            continue
+        link = _anchored_resolution_raw_link(versions[additions[0]])
+        if link is None:
+            failures.append(f"anchored resolution raw linkage is malformed: {path}")
+            continue
+        base_raw_id, valid_attempt_id, raw_repo_path, raw_sha256 = link
+        expected_path = f"{raw_directory}/{base_raw_id}.md"
+        anchored_raw = finalized.get(base_raw_id)
+        if (
+            base_raw_id not in expected_raw_ids()
+            or raw_repo_path != expected_path
+            or anchored_raw is None
+            or valid_attempt_id != anchored_raw[2]
+            or raw_sha256 != hashlib.sha256(anchored_raw[1]).hexdigest()
+        ):
+            failures.append(
+                f"anchored resolution does not match finalized raw path, attempt, and SHA: {path}"
+            )
+    return failures
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
@@ -2699,6 +2899,14 @@ def _validate_campaign_state(
             )
             failures.extend(
                 _validate_new_event_history(
+                    repo,
+                    campaign_relative,
+                    legacy_anchor,
+                    phase=phase,
+                )
+            )
+            failures.extend(
+                _validate_finalized_raw_history(
                     repo,
                     campaign_relative,
                     legacy_anchor,
