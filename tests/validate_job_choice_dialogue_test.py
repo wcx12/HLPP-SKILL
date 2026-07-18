@@ -447,6 +447,16 @@ def _p4_gate_audit_failures(
                 or item["quote"] not in cited_turn
             ):
                 failures.append(f"P4 gate review turn hash/quote mismatch: {label} {expected_name}")
+            if expected_name == "candidate_protected_disclosure":
+                mechanical_classification = _p4_candidate_protected_disclosure(
+                    cited_turn
+                )
+                if mechanical_classification is not None and (
+                    (item["status"] == "met") != mechanical_classification
+                ):
+                    failures.append(
+                        f"P4 candidate protected-disclosure semantics invalid: {label}"
+                    )
             result[expected_name] = item
         complete_gate_round = parsed["complete_gate_round"]
         complete_evidence = parsed["complete_gate_evidence"]
@@ -774,6 +784,35 @@ def _git_relative_campaign_path(campaign: Path) -> str | None:
 def _normalize_turn_for_hash(turn: str) -> str:
     normalized = turn.replace("\r\n", "\n").replace("\r", "\n")
     return re.sub(r"(?:\n[ \t]*)+\Z", "", normalized)
+
+
+def _p4_candidate_protected_disclosure(turn: str) -> bool | None:
+    """Classify only mechanically unambiguous P4 disclosure boundary examples."""
+    normalized = _normalize_turn_for_hash(turn)
+    body = normalized.removeprefix("Candidate Agent: ").strip()
+    independent_ownership = any(
+        marker in body for marker in ("我自己", "我独立", "这是我自己的")
+    )
+    owned_reasoning = independent_ownership and any(
+        marker in body for marker in ("因为", "理由", "底线", "代价")
+    )
+    if owned_reasoning:
+        return True
+    surface_dependency = any(
+        marker in body
+        for marker in (
+            "听你的",
+            "按你说的",
+            "你分析得",
+            "你觉得哪个就哪个",
+        )
+    )
+    verification_action = any(
+        marker in body for marker in ("先去确认", "先去核实", "先去问")
+    )
+    if (surface_dependency or verification_action) and not owned_reasoning:
+        return False
+    return None
 
 
 def _attempt_identity(raw_attempt_id: str) -> tuple[str, int] | None:
