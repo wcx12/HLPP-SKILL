@@ -114,6 +114,16 @@ RESOLUTION_HEADER = (
 RESOLUTION_ID_PATTERN = re.compile(r"R\d{3}")
 LEGACY_ANCHOR = "b1eeb5485773256bf9fae31b7235c28df15bc481"
 CAMPAIGN_RELATIVE = "evals/job-choice-persuasion-dialogue-test"
+ANOMALY_INDEX_V3_SCAFFOLD = (
+    b"# Invalid runs index\n\n"
+    b"This is the append-only anomaly A-event ledger. Every A row and linked failure record is immutable after its introducing commit.\n"
+    b"Every `retry_id` is literal `none` forever. Resolution truth exists only in `anomalies/resolutions/index.md` and linked R records.\n"
+    b"Counts are derived only from event rows. After Architecture v3 activation, only canonical event rows may be appended; snapshots and other prose are forbidden.\n\n"
+    b"| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+    b"|---|---|---|---|---|---|---|\n"
+)
+ANOMALY_SCAFFOLD_FIXTURE_START = b"[ANOMALY_INDEX_V3_SCAFFOLD_START]\n"
+ANOMALY_SCAFFOLD_FIXTURE_END = b"[ANOMALY_INDEX_V3_SCAFFOLD_END]\n"
 
 
 class ValidationPhase(str, Enum):
@@ -1891,6 +1901,151 @@ def _effective_attributes(
     return repo.trusted_attributes(relative_paths, cached=cached)
 
 
+def _anomaly_event_row_bytes(blob: bytes) -> tuple[bytes, ...]:
+    return tuple(
+        line
+        for line in blob.splitlines(keepends=True)
+        if re.fullmatch(rb"\| A\d{3} \|.*\|\n", line)
+    )
+
+
+def _anomaly_header_bytes(blob: bytes) -> bytes | None:
+    lines = blob.splitlines(keepends=True)
+    for index, line in enumerate(lines[:-1]):
+        if line == b"| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n":
+            return line + lines[index + 1]
+    return None
+
+
+def _validate_protocol_scaffold_fixture(protocol: bytes) -> list[str]:
+    failures: list[str] = []
+    if (
+        protocol.count(ANOMALY_SCAFFOLD_FIXTURE_START) != 1
+        or protocol.count(ANOMALY_SCAFFOLD_FIXTURE_END) != 1
+    ):
+        return ["protocol scaffold fixture markers must each occur exactly once"]
+    start = protocol.index(ANOMALY_SCAFFOLD_FIXTURE_START) + len(
+        ANOMALY_SCAFFOLD_FIXTURE_START
+    )
+    end = protocol.index(ANOMALY_SCAFFOLD_FIXTURE_END, start)
+    if protocol[start:end] != ANOMALY_INDEX_V3_SCAFFOLD:
+        failures.append("protocol scaffold fixture does not match validator bytes")
+    return failures
+
+
+def _validate_legacy_anomaly_history(
+    repo: GitRepo, campaign_relative: str, legacy_anchor: str
+) -> list[str]:
+    """Validate the fixed A001-A004 trust root and the one scaffold migration."""
+    failures: list[str] = []
+    legacy_paths = tuple(
+        f"{campaign_relative}/anomalies/A{number:03d}.md"
+        for number in range(1, 5)
+    )
+    anchor_blobs = tuple(repo.blob(legacy_anchor, path) for path in legacy_paths)
+    # Small synthetic fixtures used by unrelated schema tests predate v3 and have
+    # no legacy ledger. A partial legacy anchor is never accepted.
+    if all(blob is None for blob in anchor_blobs):
+        return []
+    if any(blob is None for blob in anchor_blobs):
+        failures.append("legacy anomaly anchor must contain A001 through A004")
+        return failures
+
+    commits = repo.ancestry_commits(legacy_anchor)
+    for number, (path, anchor_blob) in enumerate(
+        zip(legacy_paths, anchor_blobs, strict=True), 1
+    ):
+        if any(repo.blob(commit, path) != anchor_blob for commit in commits):
+            failures.append(
+                f"legacy anomaly A{number:03d} history must equal the anchor blob in every descendant"
+            )
+        try:
+            worktree_blob = repo.worktree_bytes(path)
+        except (OSError, ValueError):
+            worktree_blob = None
+        if worktree_blob != anchor_blob:
+            failures.append(
+                f"legacy anomaly A{number:03d} worktree must equal the anchor blob"
+            )
+
+    index_path = f"{campaign_relative}/anomalies/index.md"
+    anchor_index = repo.blob(legacy_anchor, index_path)
+    if anchor_index is None:
+        failures.append("legacy anomaly index is absent at the anchor")
+        return failures
+    anchored_rows = _anomaly_event_row_bytes(anchor_index)[:4]
+    if len(anchored_rows) != 4 or tuple(
+        row.split(b" |", 1)[0] for row in anchored_rows
+    ) != (b"| A001", b"| A002", b"| A003", b"| A004"):
+        failures.append("legacy anomaly index anchor must contain A001 through A004 as its first rows")
+    anchor_header = _anomaly_header_bytes(anchor_index)
+    versions = {commit: repo.blob(commit, index_path) for commit in commits}
+    for commit, blob in versions.items():
+        if blob is None:
+            failures.append(f"legacy anomaly index is absent at commit {commit}")
+            continue
+        if anchor_header is None or _anomaly_header_bytes(blob) != anchor_header:
+            failures.append(f"legacy anomaly index header changed at commit {commit}")
+        if len(anchored_rows) == 4 and _anomaly_event_row_bytes(blob)[:4] != anchored_rows:
+            failures.append(f"legacy anomaly index row bytes changed at commit {commit}")
+
+    scaffold_at = {
+        commit: blob is not None and blob.startswith(ANOMALY_INDEX_V3_SCAFFOLD)
+        for commit, blob in versions.items()
+    }
+    commit_set = set(commits)
+    activation_candidates: list[str] = []
+    for commit in commits[1:]:
+        if not scaffold_at[commit]:
+            continue
+        parents = tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commit_set
+        )
+        if not any(scaffold_at.get(parent, False) for parent in parents):
+            activation_candidates.append(commit)
+    if len(activation_candidates) != 1:
+        failures.append(
+            "scaffold activation must have exactly one reachable first activation commit"
+        )
+    else:
+        activation = activation_candidates[0]
+        if versions[activation] != ANOMALY_INDEX_V3_SCAFFOLD + b"".join(
+            anchored_rows
+        ):
+            failures.append(
+                "scaffold activation commit must change only non-event scaffold bytes"
+            )
+        for commit, blob in versions.items():
+            if commit == legacy_anchor:
+                continue
+            if repo.is_ancestor(activation, commit):
+                if blob is None or not blob.startswith(ANOMALY_INDEX_V3_SCAFFOLD):
+                    failures.append(
+                        f"scaffold activation was mutated or removed at commit {commit}"
+                    )
+                elif blob[len(ANOMALY_INDEX_V3_SCAFFOLD) :] != b"".join(
+                    _anomaly_event_row_bytes(blob)
+                ):
+                    failures.append(
+                        f"scaffold activation has non-event suffix bytes at commit {commit}"
+                    )
+            elif blob != anchor_index:
+                failures.append(
+                    f"scaffold activation has an earlier post-anchor index mutation at commit {commit}"
+                )
+
+    protocol_path = f"{campaign_relative}/protocol.md"
+    try:
+        protocol = repo.worktree_bytes(protocol_path)
+    except (OSError, ValueError):
+        failures.append("protocol scaffold fixture is missing")
+    else:
+        failures.extend(_validate_protocol_scaffold_fixture(protocol))
+    return failures
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
@@ -1967,6 +2122,16 @@ def _validate_campaign_state(
         failures.append(f"legacy anchor is missing or invalid: {legacy_anchor}")
 
     if anchor_is_valid:
+        try:
+            failures.extend(
+                _validate_legacy_anomaly_history(
+                    repo, campaign_relative, legacy_anchor
+                )
+            )
+        except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
+            failures.append(
+                f"unable to validate legacy anomaly history: {error}"
+            )
         try:
             first_attribute_add = repo.first_post_anchor_add(
                 legacy_anchor, ".gitattributes"

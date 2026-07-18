@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Callable
 from unittest.mock import patch
 
+import tests.validate_job_choice_dialogue_test as validator
+from tests.dialogue_git_history import GitRepo
 from tests.validate_job_choice_dialogue_test import (
     CAMPAIGN,
     CampaignState,
@@ -21,6 +23,153 @@ from tests.validate_job_choice_dialogue_test import (
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
+
+LEGACY_INDEX_ROWS = tuple(
+    f"| A{number:03d} | P{number}-baseline-R1 | legacy | "
+    f"2026-07-17T0{number}:00:00+08:00 | none | {'0' * 64} | "
+    f"[record](A{number:03d}.md) |\n".encode("utf-8")
+    for number in range(1, 5)
+)
+LEGACY_INDEX_PREFIX = (
+    b"# Invalid runs index\n\n"
+    b"Legacy mutable prose before Architecture v3.\n\n"
+    b"| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |\n"
+    b"|---|---|---|---|---|---|---|\n"
+)
+def _legacy_git(root: Path, *arguments: str) -> str:
+    return subprocess.check_output(
+        ["git", *arguments], cwd=root, text=True
+    ).strip()
+
+
+def _legacy_commit(root: Path, message: str, *paths: str) -> str:
+    subprocess.run(["git", "add", "--", *paths], cwd=root, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", message], cwd=root, check=True
+    )
+    return _legacy_git(root, "rev-parse", "HEAD")
+
+
+def _create_legacy_history_fixture(
+    root: Path,
+    *,
+    activate: bool = True,
+    earlier_index_mutation: bool = False,
+    dirty_activation: bool = False,
+) -> tuple[Path, str]:
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    for key, value in (
+        ("user.email", "legacy-tests@example.invalid"),
+        ("user.name", "Legacy History Tests"),
+        ("core.autocrlf", "false"),
+    ):
+        subprocess.run(["git", "config", key, value], cwd=root, check=True)
+    campaign = root / "evals" / "job-choice-persuasion-dialogue-test"
+    anomalies = campaign / "anomalies"
+    anomalies.mkdir(parents=True)
+    for number in range(1, 5):
+        (anomalies / f"A{number:03d}.md").write_bytes(
+            f"# A{number:03d}\n\nImmutable legacy evidence {number}.\n".encode("utf-8")
+        )
+    (anomalies / "index.md").write_bytes(
+        LEGACY_INDEX_PREFIX + b"".join(LEGACY_INDEX_ROWS)
+    )
+    protocol = campaign / "protocol.md"
+    protocol.write_bytes(
+        b"# Protocol\n\n"
+        + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+        + getattr(validator, "ANOMALY_INDEX_V3_SCAFFOLD", b"MISSING\n")
+        + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+    )
+    anchor = _legacy_commit(
+        root,
+        "legacy anchor",
+        campaign.relative_to(root).as_posix(),
+    )
+    if earlier_index_mutation:
+        (anomalies / "index.md").write_bytes(
+            LEGACY_INDEX_PREFIX.replace(b"Legacy mutable", b"Earlier changed")
+            + b"".join(LEGACY_INDEX_ROWS)
+        )
+        _legacy_commit(root, "premature scaffold mutation", anomalies.relative_to(root).as_posix())
+    if activate:
+        (anomalies / "index.md").write_bytes(
+            getattr(validator, "ANOMALY_INDEX_V3_SCAFFOLD", b"MISSING\n")
+            + b"".join(LEGACY_INDEX_ROWS)
+            + (
+                b"| A005 | P5-baseline-R1 | premature | 2026-07-17T05:00:00+08:00 | none | "
+                + b"0" * 64
+                + b" | [record](A005.md) |\n"
+                if dirty_activation
+                else b""
+            )
+        )
+        activation_paths = [anomalies.relative_to(root).as_posix()]
+        _legacy_commit(root, "activate scaffold", *activation_paths)
+    return campaign, anchor
+
+
+_LEGACY_TEMPLATE_OWNER: tempfile.TemporaryDirectory[str] | None = None
+_LEGACY_TEMPLATE_REPOSITORY: Path | None = None
+
+
+def _legacy_template_repository() -> Path:
+    global _LEGACY_TEMPLATE_OWNER
+    global _LEGACY_TEMPLATE_REPOSITORY
+    if _LEGACY_TEMPLATE_REPOSITORY is None:
+        _LEGACY_TEMPLATE_OWNER = tempfile.TemporaryDirectory(
+            prefix="job-choice-legacy-history-template-",
+            ignore_cleanup_errors=True,
+        )
+        _LEGACY_TEMPLATE_REPOSITORY = Path(_LEGACY_TEMPLATE_OWNER.name) / "repository"
+        _create_legacy_history_fixture(_LEGACY_TEMPLATE_REPOSITORY)
+    return _LEGACY_TEMPLATE_REPOSITORY
+
+
+def build_legacy_history_fixture(
+    root: Path,
+    *,
+    activate: bool = True,
+    earlier_index_mutation: bool = False,
+    dirty_activation: bool = False,
+) -> tuple[Path, str]:
+    if not activate or earlier_index_mutation or dirty_activation:
+        return _create_legacy_history_fixture(
+            root,
+            activate=activate,
+            earlier_index_mutation=earlier_index_mutation,
+            dirty_activation=dirty_activation,
+        )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=false",
+            "clone",
+            "-q",
+            "--no-hardlinks",
+            str(_legacy_template_repository()),
+            str(root),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "core.autocrlf", "false"], cwd=root, check=True
+    )
+    campaign = root / "evals" / "job-choice-persuasion-dialogue-test"
+    anchor = _legacy_git(root, "rev-list", "--max-parents=0", "HEAD")
+    return campaign, anchor
+
+
+def validate_legacy_fixture(campaign: Path, anchor: str) -> list[str]:
+    repo = GitRepo.discover(campaign)
+    return validator._validate_legacy_anomaly_history(
+        repo,
+        campaign.relative_to(repo.root).as_posix(),
+        anchor,
+    )
 
 
 FROZEN_ANONYMIZATION_MAP = {
@@ -3542,6 +3691,133 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                             for failure in validate_fixture(campaign)
                         )
                     )
+
+    def test_legacy_a_blobs_exist_unchanged_in_every_descendant(self) -> None:
+        mutations = ("change-revert", "delete-readd", "rename-readd")
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                path = campaign / "anomalies" / "A001.md"
+                original = path.read_bytes()
+                if mutation == "change-revert":
+                    path.write_bytes(b"# A001\n\nchanged\n")
+                    _legacy_commit(repository, "change legacy A", path.relative_to(repository).as_posix())
+                else:
+                    alternate = path.with_name("A001-renamed.md")
+                    if mutation == "rename-readd":
+                        path.rename(alternate)
+                        _legacy_commit(repository, "rename legacy A", campaign.relative_to(repository).as_posix())
+                    else:
+                        path.unlink()
+                        _legacy_commit(repository, "delete legacy A", campaign.relative_to(repository).as_posix())
+                path.write_bytes(original)
+                if mutation == "rename-readd":
+                    alternate.unlink()
+                _legacy_commit(repository, "restore legacy A", campaign.relative_to(repository).as_posix())
+                self.assertTrue(
+                    any("legacy anomaly A001 history" in failure for failure in validate_legacy_fixture(campaign, anchor))
+                )
+
+    def test_legacy_rows_match_anchor_bytes(self) -> None:
+        for mutation in (
+            "row",
+            "header",
+            "row-change-revert",
+            "delete-readd",
+            "rename-readd",
+        ):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                index = campaign / "anomalies" / "index.md"
+                original = index.read_bytes()
+                if mutation in {"row", "row-change-revert"}:
+                    index.write_bytes(original.replace(b"| A001 |", b"| A009 |", 1))
+                    _legacy_commit(repository, "mutate legacy row", index.relative_to(repository).as_posix())
+                elif mutation == "header":
+                    index.write_bytes(original.replace(b"| anomaly_id |", b"| changed_id |", 1))
+                    _legacy_commit(repository, "mutate legacy header", index.relative_to(repository).as_posix())
+                elif mutation == "delete-readd":
+                    index.unlink()
+                    _legacy_commit(repository, "delete legacy index", campaign.relative_to(repository).as_posix())
+                else:
+                    renamed = index.with_name("index-renamed.md")
+                    index.rename(renamed)
+                    _legacy_commit(repository, "rename legacy index", campaign.relative_to(repository).as_posix())
+                    renamed.unlink()
+                if mutation in {"row-change-revert", "delete-readd", "rename-readd"}:
+                    index.write_bytes(original)
+                    _legacy_commit(repository, "restore legacy index", campaign.relative_to(repository).as_posix())
+                failures = validate_legacy_fixture(campaign, anchor)
+                expected = "header" if mutation == "header" else (
+                    "absent" if mutation in {"delete-readd", "rename-readd"} else "row bytes"
+                )
+                self.assertTrue(any(expected in failure for failure in failures), failures)
+
+    def test_scaffold_has_one_clean_activation_commit(self) -> None:
+        scenarios = (
+            "valid",
+            "missing",
+            "earlier-mutation",
+            "dirty-activation",
+            "crlf",
+            "post-activation-mutation",
+            "post-activation-prose",
+            "duplicate-activation",
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(
+                    Path(directory),
+                    activate=scenario != "missing",
+                    earlier_index_mutation=scenario == "earlier-mutation",
+                    dirty_activation=scenario == "dirty-activation",
+                )
+                repository = campaign.parents[1]
+                index = campaign / "anomalies" / "index.md"
+                if scenario == "crlf":
+                    index.write_bytes(index.read_bytes().replace(b"\n", b"\r\n"))
+                    _legacy_commit(repository, "crlf scaffold", index.relative_to(repository).as_posix())
+                elif scenario == "post-activation-mutation":
+                    index.write_bytes(index.read_bytes().replace(b"append-only", b"append only", 1))
+                    _legacy_commit(repository, "change activated scaffold", index.relative_to(repository).as_posix())
+                elif scenario == "post-activation-prose":
+                    index.write_bytes(
+                        validator.ANOMALY_INDEX_V3_SCAFFOLD
+                        + b"forbidden snapshot prose\n"
+                        + b"".join(LEGACY_INDEX_ROWS)
+                    )
+                    _legacy_commit(
+                        repository,
+                        "append forbidden scaffold prose",
+                        index.relative_to(repository).as_posix(),
+                    )
+                elif scenario == "duplicate-activation":
+                    index.write_bytes(LEGACY_INDEX_PREFIX + b"".join(LEGACY_INDEX_ROWS))
+                    _legacy_commit(repository, "remove activation", index.relative_to(repository).as_posix())
+                    index.write_bytes(validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS))
+                    _legacy_commit(repository, "reactivate scaffold", index.relative_to(repository).as_posix())
+                failures = validate_legacy_fixture(campaign, anchor)
+                if scenario == "valid":
+                    self.assertEqual([], failures)
+                else:
+                    self.assertTrue(
+                        any("scaffold activation" in failure for failure in failures), failures
+                    )
+
+    def test_protocol_scaffold_fixture_matches_validator_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(Path(directory))
+            self.assertEqual([], validate_legacy_fixture(campaign, anchor))
+            protocol = campaign / "protocol.md"
+            protocol.write_bytes(
+                protocol.read_bytes().replace(b"append-only", b"append only", 1)
+            )
+            failures = validate_legacy_fixture(campaign, anchor)
+            self.assertTrue(
+                any("protocol scaffold fixture" in failure for failure in failures), failures
+            )
 
 
 if __name__ == "__main__":
