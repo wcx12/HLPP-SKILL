@@ -70,12 +70,19 @@ def _create_legacy_history_fixture(
     campaign = root / "evals" / "job-choice-persuasion-dialogue-test"
     anomalies = campaign / "anomalies"
     anomalies.mkdir(parents=True)
+    resolutions = anomalies / "resolutions"
+    resolutions.mkdir()
     for number in range(1, 5):
         (anomalies / f"A{number:03d}.md").write_bytes(
             f"# A{number:03d}\n\nImmutable legacy evidence {number}.\n".encode("utf-8")
         )
     (anomalies / "index.md").write_bytes(
         LEGACY_INDEX_PREFIX + b"".join(LEGACY_INDEX_ROWS)
+    )
+    (resolutions / "index.md").write_bytes(
+        b"# Resolution events index\n\n"
+        b"| resolution_id | anomaly_id | base_raw_id | valid_attempt_id | timestamp | hash | link |\n"
+        b"|---|---|---|---|---|---|---|\n"
     )
     protocol = campaign / "protocol.md"
     protocol.write_bytes(b"# Protocol\n\nLegacy protocol before activation.\n")
@@ -190,6 +197,95 @@ def validate_legacy_fixture(
         anchor,
         phase=phase,
     )
+
+
+def validate_event_history_fixture(
+    campaign: Path,
+    anchor: str,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+) -> list[str]:
+    repo = GitRepo.discover(campaign)
+    return validator._validate_new_event_history(
+        repo,
+        campaign.relative_to(repo.root).as_posix(),
+        anchor,
+        phase=phase,
+    )
+
+
+def _event_record_bytes(
+    kind: str,
+    event_id: str,
+    *,
+    heading_id: str | None = None,
+    typed_id: str | None = None,
+) -> bytes:
+    heading = heading_id or event_id
+    if kind == "A":
+        return (
+            f"# {heading}\n\n"
+            "Attempt type: pre-spawn-infrastructure\n"
+            "Spawn status: not-spawned\n"
+            "Pre-spawn reason code: runtime-unavailable-before-any-agent\n"
+        ).encode("utf-8")
+    return (
+        f"# {heading}\n\n"
+        "Event type: dialogue-attempt-resolution\n"
+        f"Resolution ID: {typed_id or event_id}\n"
+        "Anomaly ID: A001\n"
+    ).encode("utf-8")
+
+
+def _event_row_bytes(
+    kind: str,
+    event_id: str,
+    *,
+    link_id: str | None = None,
+) -> bytes:
+    link = link_id or event_id
+    if kind == "A":
+        return (
+            f"| {event_id} | P1-baseline-R1 | synthetic | "
+            f"2026-07-17T10:00:00+08:00 | none | {'0' * 64} | "
+            f"[record]({link}.md) |\n"
+        ).encode("utf-8")
+    return (
+        f"| {event_id} | A001 | P1-baseline-R1 | P1-baseline-R1 | "
+        f"2026-07-17T10:00:00+08:00 | {'0' * 64} | "
+        f"[record]({link}.md) |\n"
+    ).encode("utf-8")
+
+
+def _event_locations(campaign: Path, kind: str, event_id: str) -> tuple[Path, Path]:
+    if kind == "A":
+        return campaign / "anomalies" / f"{event_id}.md", campaign / "anomalies" / "index.md"
+    return (
+        campaign / "anomalies" / "resolutions" / f"{event_id}.md",
+        campaign / "anomalies" / "resolutions" / "index.md",
+    )
+
+
+def add_event_pair(
+    campaign: Path,
+    kind: str,
+    event_id: str,
+    *,
+    heading_id: str | None = None,
+    typed_id: str | None = None,
+    link_id: str | None = None,
+    write_record: bool = True,
+    write_row: bool = True,
+) -> tuple[Path, Path]:
+    record, index = _event_locations(campaign, kind, event_id)
+    if write_record:
+        record.write_bytes(
+            _event_record_bytes(
+                kind, event_id, heading_id=heading_id, typed_id=typed_id
+            )
+        )
+    if write_row:
+        index.write_bytes(index.read_bytes() + _event_row_bytes(kind, event_id, link_id=link_id))
+    return record, index
 
 
 FROZEN_ANONYMIZATION_MAP = {
@@ -3945,6 +4041,285 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             marker.write_text("local identity only\n", encoding="utf-8", newline="\n")
             _legacy_commit(repository, "prove local identity", marker.name)
             self.assertEqual([], validate_legacy_fixture(campaign, anchor))
+
+    def test_new_record_blob_never_changes_after_first_add(self) -> None:
+        for kind, event_id in (("A", "A005"), ("R", "R001")):
+            for mutation in ("change-revert", "delete-readd", "rename-readd"):
+                with (
+                    self.subTest(kind=kind, mutation=mutation),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    campaign, anchor = build_legacy_history_fixture(Path(directory))
+                    repository = campaign.parents[1]
+                    record, index = add_event_pair(campaign, kind, event_id)
+                    _legacy_commit(
+                        repository,
+                        "add event pair",
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    original = record.read_bytes()
+                    if mutation == "change-revert":
+                        record.write_bytes(original + b"changed\n")
+                        _legacy_commit(repository, "change record", record.relative_to(repository).as_posix())
+                    else:
+                        renamed = record.with_name(f"{event_id}-renamed.md")
+                        if mutation == "rename-readd":
+                            record.rename(renamed)
+                        else:
+                            record.unlink()
+                        _legacy_commit(
+                            repository,
+                            "remove record lifetime",
+                            record.parent.relative_to(repository).as_posix(),
+                        )
+                    record.write_bytes(original)
+                    if mutation == "rename-readd":
+                        renamed.unlink()
+                    _legacy_commit(
+                        repository,
+                        "restore record",
+                        record.parent.relative_to(repository).as_posix(),
+                    )
+                    failures = validate_event_history_fixture(campaign, anchor)
+                    self.assertTrue(
+                        any("immutable record lifetime" in failure for failure in failures),
+                        failures,
+                    )
+
+    def test_canonical_a_and_r_history_passes_and_final_worktree_is_immutable(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            records: list[Path] = []
+            for kind, event_id in (("A", "A005"), ("R", "R001")):
+                record, index = add_event_pair(campaign, kind, event_id)
+                records.append(record)
+                _legacy_commit(
+                    repository,
+                    f"append canonical {event_id}",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                )
+            self.assertEqual([], validate_event_history_fixture(campaign, anchor))
+            records[0].write_bytes(records[0].read_bytes() + b"worktree mutation\n")
+            failures = validate_event_history_fixture(campaign, anchor)
+            self.assertTrue(
+                any("immutable record lifetime" in failure for failure in failures),
+                failures,
+            )
+
+    def test_precommit_pending_event_pairs_form_exact_paired_suffix(self) -> None:
+        scenarios = ("valid", "record-only", "row-only", "hidden-record")
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                record, index = add_event_pair(campaign, "A", "A005")
+                original = record.read_bytes()
+                if scenario == "valid":
+                    staged = (record, index)
+                elif scenario == "record-only":
+                    staged = (record,)
+                elif scenario == "row-only":
+                    staged = (index,)
+                else:
+                    record.write_bytes(original.replace(b"# A005", b"# A006", 1))
+                    staged = (record, index)
+                subprocess.run(
+                    [
+                        "git",
+                        "add",
+                        "--",
+                        *(path.relative_to(repository).as_posix() for path in staged),
+                    ],
+                    cwd=repository,
+                    check=True,
+                )
+                if scenario == "hidden-record":
+                    record.write_bytes(original)
+                failures = validate_event_history_fixture(
+                    campaign, anchor, ValidationPhase.PRECOMMIT
+                )
+                if scenario == "valid":
+                    self.assertEqual([], failures)
+                else:
+                    self.assertTrue(
+                        any(
+                            "paired canonical suffix" in failure
+                            or "exact linked record set" in failure
+                            or "canonical event identity" in failure
+                            for failure in failures
+                        ),
+                        failures,
+                    )
+
+    def test_record_and_index_row_are_added_in_same_commit(self) -> None:
+        for kind, event_id in (("A", "A005"), ("R", "R001")):
+            for order in ("record-first", "row-first"):
+                with (
+                    self.subTest(kind=kind, order=order),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    campaign, anchor = build_legacy_history_fixture(Path(directory))
+                    repository = campaign.parents[1]
+                    record, index = add_event_pair(
+                        campaign,
+                        kind,
+                        event_id,
+                        write_record=order == "record-first",
+                        write_row=order == "row-first",
+                    )
+                    first = record if order == "record-first" else index
+                    _legacy_commit(repository, "split event first half", first.relative_to(repository).as_posix())
+                    if order == "record-first":
+                        index.write_bytes(index.read_bytes() + _event_row_bytes(kind, event_id))
+                        second = index
+                    else:
+                        record.write_bytes(_event_record_bytes(kind, event_id))
+                        second = record
+                    _legacy_commit(repository, "split event second half", second.relative_to(repository).as_posix())
+                    failures = validate_event_history_fixture(campaign, anchor)
+                    self.assertTrue(
+                        any("same commit" in failure for failure in failures), failures
+                    )
+
+    def test_linked_file_sets_match_at_every_committed_version(self) -> None:
+        for scenario in (
+            "orphan-repaired",
+            "dangling-repaired",
+            "noncanonical",
+            "noncanonical-extension",
+            "duplicate",
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                if scenario == "orphan-repaired":
+                    record, index = add_event_pair(campaign, "A", "A005", write_row=False)
+                    _legacy_commit(repository, "orphan record", record.relative_to(repository).as_posix())
+                    index.write_bytes(index.read_bytes() + _event_row_bytes("A", "A005"))
+                    _legacy_commit(repository, "later index row", index.relative_to(repository).as_posix())
+                elif scenario == "dangling-repaired":
+                    record, index = add_event_pair(campaign, "R", "R001", write_record=False)
+                    _legacy_commit(repository, "dangling row", index.relative_to(repository).as_posix())
+                    record.write_bytes(_event_record_bytes("R", "R001"))
+                    _legacy_commit(repository, "later record", record.relative_to(repository).as_posix())
+                elif scenario in {"noncanonical", "noncanonical-extension"}:
+                    extra = campaign / "anomalies" / (
+                        "A5.md" if scenario == "noncanonical" else "A005.txt"
+                    )
+                    extra.write_bytes(b"# A5\n")
+                    _legacy_commit(repository, "noncanonical record", extra.relative_to(repository).as_posix())
+                else:
+                    record, index = add_event_pair(campaign, "A", "A005")
+                    _legacy_commit(
+                        repository,
+                        "canonical pair",
+                        record.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    index.write_bytes(index.read_bytes() + _event_row_bytes("A", "A005"))
+                    _legacy_commit(repository, "duplicate row", index.relative_to(repository).as_posix())
+                failures = validate_event_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("exact linked record set" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_a_and_r_ids_match_row_filename_heading_and_record(self) -> None:
+        scenarios = (
+            ("A", "A006", {}),
+            ("R", "R002", {}),
+            ("A", "A005", {"heading_id": "A006"}),
+            ("A", "A005", {"link_id": "A006"}),
+            ("R", "R001", {"heading_id": "R002"}),
+            ("R", "R001", {"typed_id": "R002"}),
+            ("R", "R001", {"link_id": "R002"}),
+        )
+        for kind, event_id, mutation in scenarios:
+            with (
+                self.subTest(kind=kind, event_id=event_id, mutation=mutation),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                record, index = add_event_pair(campaign, kind, event_id, **mutation)
+                _legacy_commit(
+                    repository,
+                    "mismatched event identity",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                )
+                failures = validate_event_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("canonical event identity" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_index_versions_are_one_serialized_prefix_chain(self) -> None:
+        for scenario in ("edit-revert", "remove-revert", "insert", "divergent"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                record, index = add_event_pair(campaign, "A", "A005")
+                _legacy_commit(
+                    repository,
+                    "append A005",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                )
+                first_commit = _legacy_git(repository, "rev-parse", "HEAD")
+                original = index.read_bytes()
+                if scenario == "edit-revert":
+                    index.write_bytes(original.replace(b"| synthetic |", b"| changed |", 1))
+                    _legacy_commit(repository, "edit earlier row", index.relative_to(repository).as_posix())
+                    index.write_bytes(original)
+                    _legacy_commit(repository, "revert earlier row", index.relative_to(repository).as_posix())
+                elif scenario == "remove-revert":
+                    index.write_bytes(original.replace(_event_row_bytes("A", "A005"), b""))
+                    _legacy_commit(repository, "remove row", index.relative_to(repository).as_posix())
+                    index.write_bytes(original)
+                    _legacy_commit(repository, "restore row", index.relative_to(repository).as_posix())
+                elif scenario == "insert":
+                    record6, _ = add_event_pair(campaign, "A", "A006", write_row=False)
+                    rows = _event_row_bytes("A", "A006") + _event_row_bytes("A", "A005")
+                    index.write_bytes(original.replace(_event_row_bytes("A", "A005"), rows))
+                    _legacy_commit(
+                        repository,
+                        "insert before prior row",
+                        record6.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                else:
+                    subprocess.run(["git", "checkout", "-q", "-b", "left"], cwd=repository, check=True)
+                    record6, index = add_event_pair(campaign, "A", "A006")
+                    _legacy_commit(
+                        repository,
+                        "left append",
+                        record6.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    subprocess.run(
+                        ["git", "checkout", "-q", "-b", "right", first_commit],
+                        cwd=repository,
+                        check=True,
+                    )
+                    record6, index = add_event_pair(campaign, "A", "A006")
+                    _legacy_commit(
+                        repository,
+                        "right append",
+                        record6.relative_to(repository).as_posix(),
+                        index.relative_to(repository).as_posix(),
+                    )
+                    subprocess.run(["git", "merge", "-q", "--no-edit", "left"], cwd=repository, check=True)
+                failures = validate_event_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("serialized prefix chain" in failure for failure in failures),
+                    failures,
+                )
 
 
 if __name__ == "__main__":

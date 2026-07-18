@@ -2132,6 +2132,433 @@ def _validate_legacy_anomaly_history(
     return failures
 
 
+def _ledger_rows(blob: bytes | None, kind: str) -> tuple[bytes, ...]:
+    if blob is None:
+        return ()
+    prefix = kind.encode("ascii")
+    return tuple(
+        line
+        for line in blob.splitlines(keepends=True)
+        if re.fullmatch(rb"\| " + prefix + rb"\d{3} \|.*\|\n", line)
+    )
+
+
+def _ledger_row_identity(row: bytes, kind: str) -> tuple[str, str] | None:
+    try:
+        fields = [
+            field.strip()
+            for field in row.decode("utf-8", errors="strict").strip().strip("|").split("|")
+        ]
+    except UnicodeDecodeError:
+        return None
+    event_id = fields[0] if len(fields) == 7 else ""
+    expected_pattern = rf"{kind}\d{{3}}"
+    link_match = re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", fields[-1] if fields else "")
+    if re.fullmatch(expected_pattern, event_id) is None or link_match is None:
+        return None
+    return event_id, link_match.group(1)
+
+
+def _tree_blob_oids(
+    repo: GitRepo, commit: str, scope: str
+) -> dict[str, str]:
+    raw = repo.bytes("ls-tree", "-r", "-z", commit, "--", scope)
+    entries: dict[str, str] = {}
+    for field in raw.split(b"\0"):
+        if not field:
+            continue
+        metadata, path_bytes = field.split(b"\t", 1)
+        mode, object_type, oid = metadata.split(b" ", 2)
+        if object_type != b"blob" or not mode:
+            continue
+        path = path_bytes.decode("utf-8", errors="strict")
+        entries[path] = oid.decode("ascii")
+    return entries
+
+
+def _record_paths_from_names(
+    paths: set[str], directory: str
+) -> tuple[set[str], set[str]]:
+    immediate_files = {
+        path
+        for path in paths
+        if Path(path).parent.as_posix() == directory
+        and path != f"{directory}/index.md"
+    }
+    canonical = {
+        path
+        for path in immediate_files
+        if re.fullmatch(rf"{re.escape(directory)}/[AR]\d{{3}}\.md", path)
+    }
+    return canonical, immediate_files - canonical
+
+
+def _index_record_paths(
+    repo: GitRepo, directory: str
+) -> tuple[set[str], set[str]]:
+    paths = _nul_paths(repo.bytes("ls-files", "-z", "--", directory))
+    immediate_files = {
+        path
+        for path in paths
+        if Path(path).parent.as_posix() == directory
+        and path != f"{directory}/index.md"
+    }
+    canonical = {
+        path
+        for path in immediate_files
+        if re.fullmatch(rf"{re.escape(directory)}/[AR]\d{{3}}\.md", path)
+    }
+    return canonical, immediate_files - canonical
+
+
+def _worktree_record_paths(repo: GitRepo, directory: str) -> tuple[set[str], set[str]]:
+    root = repo.root / directory
+    immediate_files = {
+        path.relative_to(repo.root).as_posix()
+        for path in root.iterdir()
+        if path.is_file() and path.name != "index.md"
+    }
+    canonical = {
+        path
+        for path in immediate_files
+        if re.fullmatch(rf"{re.escape(directory)}/[AR]\d{{3}}\.md", path)
+    }
+    return canonical, immediate_files - canonical
+
+
+def _record_identity(blob: bytes | None, kind: str) -> tuple[str, str | None] | None:
+    if blob is None:
+        return None
+    heading = re.match(rb"\A# ([AR]\d{3})\n", blob)
+    if heading is None:
+        return None
+    heading_id = heading.group(1).decode("ascii")
+    typed_id: str | None = None
+    if kind == "R":
+        typed = re.search(rb"(?m)^Resolution ID: (R\d{3})$", blob)
+        if typed is None:
+            return None
+        typed_id = typed.group(1).decode("ascii")
+    return heading_id, typed_id
+
+
+def _validate_new_event_history(
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+    *,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+) -> list[str]:
+    """Validate post-anchor A/R ledgers without interpreting later raw state."""
+    failures: list[str] = []
+    anomaly_index_path = f"{campaign_relative}/anomalies/index.md"
+    resolution_index_path = f"{campaign_relative}/anomalies/resolutions/index.md"
+    if (
+        repo.blob(legacy_anchor, anomaly_index_path) is None
+        and repo.blob(legacy_anchor, resolution_index_path) is None
+        and repo.blob(
+            legacy_anchor, f"{campaign_relative}/anomalies/A001.md"
+        )
+        is None
+    ):
+        return []
+    commits = repo.ancestry_commits(legacy_anchor)
+    commit_set = set(commits)
+    tree_oids_by_commit = {
+        commit: _tree_blob_oids(repo, commit, campaign_relative)
+        for commit in commits
+    }
+    parents_by_commit = {
+        commit: tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commit_set
+        )
+        for commit in commits
+    }
+
+    @lru_cache(maxsize=None)
+    def object_blob(oid: str) -> bytes:
+        return repo.bytes("cat-file", "blob", oid)
+
+    def committed_blob(commit: str, path: str) -> bytes | None:
+        oid = tree_oids_by_commit[commit].get(path)
+        return object_blob(oid) if oid is not None else None
+
+    ledger_specs = (
+        ("A", f"{campaign_relative}/anomalies", 4),
+        ("R", f"{campaign_relative}/anomalies/resolutions", 0),
+    )
+    for kind, directory, legacy_count in ledger_specs:
+        index_path = f"{directory}/index.md"
+        versions = {
+            commit: committed_blob(commit, index_path) for commit in commits
+        }
+        rows_by_commit = {
+            commit: _ledger_rows(blob, kind) for commit, blob in versions.items()
+        }
+        row_ids_by_commit = {
+            commit: {
+                identity[0]
+                for identity in (
+                    _ledger_row_identity(row, kind)
+                    for row in rows_by_commit[commit]
+                )
+                if identity is not None
+            }
+            for commit in commits
+        }
+        tree_records_by_commit = {
+            commit: _record_paths_from_names(
+                set(tree_oids_by_commit[commit]), directory
+            )
+            for commit in commits
+        }
+        anchor_blob = versions[legacy_anchor]
+        if anchor_blob is None:
+            failures.append(f"{kind} ledger index is absent at the legacy anchor")
+            continue
+        anchor_rows = rows_by_commit[legacy_anchor]
+        expected_anchor_ids = tuple(
+            f"{kind}{number:03d}" for number in range(1, legacy_count + 1)
+        )
+        if tuple(
+            identity[0] if identity is not None else ""
+            for identity in (_ledger_row_identity(row, kind) for row in anchor_rows)
+        ) != expected_anchor_ids:
+            failures.append(f"{kind} ledger anchor has noncanonical event identity")
+
+        changing_commits: list[str] = []
+        for commit in commits:
+            rows = rows_by_commit[commit]
+            identities = tuple(_ledger_row_identity(row, kind) for row in rows)
+            expected_ids = tuple(
+                f"{kind}{number:03d}" for number in range(1, len(rows) + 1)
+            )
+            if tuple(item[0] if item is not None else "" for item in identities) != expected_ids:
+                failures.append(
+                    f"{kind} ledger canonical event identity is not contiguous at commit {commit}"
+                )
+            parents = parents_by_commit[commit]
+            for parent in parents:
+                parent_rows = rows_by_commit[parent]
+                if rows[: len(parent_rows)] != parent_rows:
+                    failures.append(
+                        f"{kind} ledger versions are not one serialized prefix chain at commit {commit}"
+                    )
+            if parents and any(rows_by_commit[parent] != rows for parent in parents):
+                changing_commits.append(commit)
+
+            canonical_files, noncanonical_files = tree_records_by_commit[commit]
+            linked_paths: list[str] = []
+            identity_valid = True
+            for identity in identities:
+                if identity is None:
+                    identity_valid = False
+                    continue
+                event_id, link = identity
+                if link != f"{event_id}.md":
+                    identity_valid = False
+                linked_paths.append(f"{directory}/{link}")
+            if (
+                not identity_valid
+                or len(linked_paths) != len(set(linked_paths))
+            ):
+                failures.append(
+                    f"{kind} ledger canonical event identity disagrees with row links at commit {commit}"
+                )
+            if (
+                set(linked_paths) != canonical_files
+                or len(linked_paths) != len(set(linked_paths))
+                or noncanonical_files
+            ):
+                failures.append(
+                    f"{kind} ledger exact linked record set mismatch at commit {commit}"
+                )
+            for path in canonical_files:
+                event_id = Path(path).stem
+                record_identity = _record_identity(
+                    committed_blob(commit, path), kind
+                )
+                if (
+                    record_identity is None
+                    or record_identity[0] != event_id
+                    or (kind == "R" and record_identity[1] != event_id)
+                ):
+                    failures.append(
+                        f"{kind} canonical event identity disagrees with record {path} at commit {commit}"
+                    )
+
+            if kind == "R" and versions[commit] != anchor_blob + b"".join(rows):
+                failures.append(
+                    f"R ledger versions are not one serialized prefix chain at commit {commit}"
+                )
+
+        for index, first in enumerate(changing_commits):
+            for second in changing_commits[index + 1 :]:
+                if not repo.is_ancestor(first, second) and not repo.is_ancestor(
+                    second, first
+                ):
+                    failures.append(
+                        f"{kind} ledger versions are not one serialized prefix chain: divergent appends"
+                    )
+
+        all_paths: set[str] = set()
+        for commit in commits:
+            canonical_files, _ = tree_records_by_commit[commit]
+            all_paths.update(canonical_files)
+        for path in sorted(all_paths):
+            event_id = Path(path).stem
+            if kind == "A" and int(event_id[1:]) <= legacy_count:
+                continue
+            path_versions = {
+                commit: committed_blob(commit, path) for commit in commits
+            }
+            additions: list[str] = []
+            for commit in commits[1:]:
+                blob = path_versions[commit]
+                if blob is None:
+                    continue
+                parents = parents_by_commit[commit]
+                if parents and all(path_versions[parent] is None for parent in parents):
+                    additions.append(commit)
+            if len(additions) != 1:
+                failures.append(
+                    f"{kind} immutable record lifetime requires one first-add: {path}"
+                )
+                continue
+            first_add = additions[0]
+            first_blob = path_versions[first_add]
+            if any(
+                repo.is_ancestor(first_add, commit) and blob != first_blob
+                for commit, blob in path_versions.items()
+            ):
+                failures.append(
+                    f"{kind} immutable record lifetime changed after first-add: {path}"
+                )
+            try:
+                cached_record = repo.index_blob(path)
+            except GitCommandError:
+                cached_record = None
+            try:
+                worktree_record = repo.worktree_bytes(path)
+            except (OSError, ValueError):
+                worktree_record = None
+            if cached_record != first_blob or worktree_record != first_blob:
+                failures.append(
+                    f"{kind} immutable record lifetime differs in index or worktree: {path}"
+                )
+            row_additions: list[str] = []
+            for commit in commits[1:]:
+                ids = row_ids_by_commit[commit]
+                if event_id not in ids:
+                    continue
+                parents = parents_by_commit[commit]
+                if parents and all(
+                    event_id not in row_ids_by_commit[parent]
+                    for parent in parents
+                ):
+                    row_additions.append(commit)
+            if row_additions != [first_add]:
+                failures.append(
+                    f"{kind} record and index row must be introduced in the same commit: {event_id}"
+                )
+
+        head_rows = rows_by_commit[commits[-1]]
+        try:
+            cached_index = repo.index_blob(index_path)
+        except GitCommandError:
+            cached_index = None
+        try:
+            worktree_index = repo.worktree_bytes(index_path)
+        except (OSError, ValueError):
+            worktree_index = None
+        cached_rows = _ledger_rows(cached_index, kind)
+        worktree_rows = _ledger_rows(worktree_index, kind)
+        if (
+            cached_rows[: len(head_rows)] != head_rows
+            or worktree_rows != cached_rows
+            or cached_index is None
+            or worktree_index != cached_index
+        ):
+            failures.append(
+                f"{kind} pending ledger rows must be one paired canonical suffix"
+            )
+        if kind == "R" and (
+            cached_index != anchor_blob + b"".join(cached_rows)
+            or worktree_index != anchor_blob + b"".join(worktree_rows)
+        ):
+            failures.append(
+                "R pending ledger bytes must preserve the anchor and append only rows"
+            )
+        for label, rows, paths_and_extras, blob_reader in (
+            (
+                "cached",
+                cached_rows,
+                _index_record_paths(repo, directory),
+                repo.index_blob,
+            ),
+            (
+                "worktree",
+                worktree_rows,
+                _worktree_record_paths(repo, directory),
+                repo.worktree_bytes,
+            ),
+        ):
+            paths, extras = paths_and_extras
+            identities = tuple(_ledger_row_identity(row, kind) for row in rows)
+            links = {
+                f"{directory}/{identity[1]}"
+                for identity in identities
+                if identity is not None
+            }
+            expected_ids = tuple(
+                f"{kind}{number:03d}" for number in range(1, len(rows) + 1)
+            )
+            if tuple(
+                identity[0] if identity is not None else ""
+                for identity in identities
+            ) != expected_ids:
+                failures.append(f"{kind} {label} canonical event identity is invalid")
+            if links != paths or extras:
+                failures.append(f"{kind} {label} exact linked record set mismatch")
+            for path in paths:
+                try:
+                    blob = blob_reader(path)
+                except (GitCommandError, OSError, ValueError):
+                    blob = None
+                event_id = Path(path).stem
+                identity = _record_identity(blob, kind)
+                if (
+                    identity is None
+                    or identity[0] != event_id
+                    or (kind == "R" and identity[1] != event_id)
+                ):
+                    failures.append(
+                        f"{kind} {label} canonical event identity disagrees with {path}"
+                    )
+        if phase is ValidationPhase.FINAL and (
+            cached_rows != head_rows or worktree_rows != head_rows
+        ):
+            failures.append(f"{kind} FINAL ledger must equal committed HEAD rows")
+        cached_paths, _ = _index_record_paths(repo, directory)
+        worktree_paths, _ = _worktree_record_paths(repo, directory)
+        for path in sorted(cached_paths | worktree_paths):
+            try:
+                cached_record = repo.index_blob(path)
+            except GitCommandError:
+                cached_record = None
+            try:
+                worktree_record = repo.worktree_bytes(path)
+            except (OSError, ValueError):
+                worktree_record = None
+            if cached_record != worktree_record:
+                failures.append(
+                    f"{kind} pending record bytes must match index and worktree: {path}"
+                )
+    return failures
+
+
 def _validate_campaign_state(
     campaign: Path,
     phase: ValidationPhase = ValidationPhase.FINAL,
@@ -2217,9 +2644,17 @@ def _validate_campaign_state(
                     phase=phase,
                 )
             )
+            failures.extend(
+                _validate_new_event_history(
+                    repo,
+                    campaign_relative,
+                    legacy_anchor,
+                    phase=phase,
+                )
+            )
         except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
             failures.append(
-                f"unable to validate legacy anomaly history: {error}"
+                f"unable to validate campaign evidence history: {error}"
             )
         try:
             first_attribute_add = repo.first_post_anchor_add(
