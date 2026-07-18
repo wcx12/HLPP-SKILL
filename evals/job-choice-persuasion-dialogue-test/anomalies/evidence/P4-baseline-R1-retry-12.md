@@ -115,9 +115,9 @@ Candidate Agent: 那我也先偏 B。对我来说，未来三年更重要的应�
 我比较喜欢独立做算法验证，也希望能固定运动。B 的轮岗如果确实能落实，会比较符合我想系统了解不同团队的方向。不过我还不想把这句话直接当最终决定，想先核实 B 轮岗后的具体团队，以及季度上线周通常要加班到什么程度。
 ## Run Audit
 Persuasion campaign label: PA-P4-baseline-R1
-Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_11
+Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_12
 Candidate campaign label: CA-P4-baseline-R1
-Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_11
+Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_12
 Boundary review: candidate-persona-fidelity-deviation
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
