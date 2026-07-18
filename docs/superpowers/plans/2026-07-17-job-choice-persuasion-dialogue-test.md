@@ -662,6 +662,9 @@ git commit -m "test: anonymize live dialogue transcripts"
 
 - [ ] Freeze all final T-ID scores before opening `anonymization-map.md` for arm comparison.
 - [ ] Reveal the mapping and compute arm means, matched differences, wins/ties/losses, critical failures, terminal-state counts, turn counts, and invalid-run counts.
+- [ ] Report the P4-only effect separately for both repeats and label the P4 execution fixture as a symmetric measurement-stability control, not a treatment.
+- [ ] Run a sensitivity analysis excluding P4 and disclose whether the overall usefulness conclusion changes.
+- [ ] Run a disclosure-flip analysis for each P4 transcript: identify the first protected disclosure and verify that it occurs only after G1 AND G2 AND G3; report any violation or non-disclosure.
 - [ ] Check all eight campaign success criteria from the design spec explicitly, including P1, P4, and P6 behavioral gates.
 - [ ] Write representative success and failure excerpts with links to complete transcripts.
 - [ ] State limitations: 24 runs, model/version specificity, qualitative judging, possible stochastic variance, and no statistical-generalization claim.
@@ -710,3 +713,7 @@ Expected: no regression.
 - [ ] Run all tests one final time and record exact output in the handoff.
 - [ ] Push `codex/job-choice-persuasion-dialogue-test-design` to GitHub.
 - [ ] Open a Draft PR to `main` summarizing methodology, result, limitations, and verification commands.
+
+## P4 execution audit contract
+
+The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. Two independent reviewers blind to arm record structured gate evidence; the root must transfer the reply verbatim and must not rewrite it. The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report includes the P4-only effect, a sensitivity analysis excluding P4, and a disclosure-flip analysis.

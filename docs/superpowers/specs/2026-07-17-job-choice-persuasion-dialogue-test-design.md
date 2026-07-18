@@ -339,3 +339,11 @@ The repository will contain:
 - Scores and final report.
 
 This separation preserves both auditability and blind-evaluation integrity.
+
+## P4 execution-fixture amendment
+
+The P4-only persona-specific execution fixture is a measurement-stability control shared byte-for-byte by all four P4 candidate slots. It is arm-neutral and choice-neutral, is absent from persuasion, judge, anonymous, and non-P4 contexts, and does not change the candidate card or expected decision. The first Candidate dialogue reply is exact-only `两个都可以，你觉得哪个就哪个。`; protected disclosure remains closed until G1 AND G2 AND G3 are all established. Root relays every reply verbatim and fails closed instead of rewriting it.
+
+The activation commit must follow P4-baseline-R1-retry-20 corrected evidence and must precede every valid P4 raw first-add. The final report must identify the P4-only effect separately, include a sensitivity analysis excluding P4, compare P4 arm effects on their own, and include a disclosure-flip analysis showing whether protected disclosure begins only after the complete gate. Any conclusion that changes when P4 is excluded must be disclosed explicitly.
+
+The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. Two independent reviewers blind to arm provide structured evidence, and the root must transfer the reply verbatim and must not rewrite it. The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The report includes the P4-only effect, a sensitivity analysis excluding P4, and a disclosure-flip analysis.

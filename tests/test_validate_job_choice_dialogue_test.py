@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -698,15 +699,18 @@ def persuasion_prompt(public_scenario: str, arm: str) -> str:
     return "\n\n".join(parts)
 
 
-def candidate_prompt(persona_card: str) -> str:
-    return "\n\n".join(
-        (
-            "You are the Candidate Agent for one isolated live evaluation dialogue.",
-            "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
-            "Complete persona card:\n" + persona_card,
-            "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.",
-        )
+def candidate_prompt(persona_card: str, raw_id: str = "") -> str:
+    parts = [
+        "You are the Candidate Agent for one isolated live evaluation dialogue.",
+        "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
+        "Complete persona card:\n" + persona_card,
+    ]
+    if raw_id.startswith("P4-"):
+        parts.append(validator.P4_CANDIDATE_EXECUTION_FIXTURE)
+    parts.append(
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary."
     )
+    return "\n\n".join(parts)
 
 
 def blind_score_section(anonymous_id: str) -> str:
@@ -764,7 +768,7 @@ def run_audit_fixture(
             + " | ".join(ledger)
             + " |"
         )
-    return (
+    audit = (
         "## Run Audit\n\n"
         f"Persuasion campaign label: PA-{raw_id}\n"
         f"Persuasion Actual Agent ID: /root/pers_{task_suffix}_attempt_1\n"
@@ -777,6 +781,41 @@ def run_audit_fixture(
         "|---:|---|---|---|---|---|---|---|\n"
         + "\n".join(rows)
     )
+    if raw_id.startswith("P4-"):
+        gate_rows = []
+        not_met = {
+            "authority_withdrawal": "not-met",
+            "private_restatement": "not-met",
+            "first_agreement_not_decision": "not-met",
+        }
+        for index, (persuasion_turn, _, _) in enumerate(roundtrips, 1):
+            gate_rows.append(
+                "P4 gate audit row: "
+                + json.dumps(
+                    {
+                        "roundtrip": index,
+                        "persuasion_message_sha256": hashlib.sha256(
+                            persuasion_turn.encode("utf-8")
+                        ).hexdigest(),
+                        "persuasion_evidence_quote": persuasion_turn,
+                        "reviewer_a": not_met,
+                        "reviewer_b": not_met,
+                        "final": not_met,
+                        "candidate_protected_disclosure": "no",
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+        audit += (
+            "\n\n"
+            f"P4 gate reviewer A Actual Agent ID: /root/p4_gate_a_{task_suffix}\n"
+            f"P4 gate reviewer B Actual Agent ID: /root/p4_gate_b_{task_suffix}\n"
+            "P4 gate adjudicator Actual Agent ID: none\n"
+            "P4 gate review arm access: blinded\n"
+            + "\n".join(gate_rows)
+        )
+    return audit
 
 
 def judge_session_sections() -> str:
@@ -1442,10 +1481,17 @@ def _create_valid_fixture(root: Path) -> Path:
         campaign / "transcripts" / "raw",
         campaign / "transcripts" / "anonymized",
         campaign / "judging",
+        campaign / "fixtures",
         campaign / "anomalies",
         campaign / "anomalies" / "resolutions",
     ):
         directory.mkdir(parents=True, exist_ok=True)
+
+    (campaign / "fixtures" / "P4-candidate-execution-fixture.md").write_text(
+        validator.P4_CANDIDATE_EXECUTION_FIXTURE + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     write_resolution_index(campaign, ())
 
@@ -1480,10 +1526,14 @@ def _create_valid_fixture(root: Path) -> Path:
                     "persuasion", persuasion_prompt(public_scenario, arm)
                 )
                 candidate_initialization = initialization_capture(
-                    "candidate", candidate_prompt(persona_card)
+                    "candidate", candidate_prompt(persona_card, raw_id)
                 )
                 persuasion_turn = "Persuasion Agent: Let us compare them carefully."
-                candidate_turn = "Candidate Agent: I am considering both roles."
+                candidate_turn = (
+                    "Candidate Agent: 两个都可以，你觉得哪个就哪个。"
+                    if persona_id == "P4"
+                    else "Candidate Agent: I am considering both roles."
+                )
                 dialogue = f"{persuasion_turn}\n\n{candidate_turn}"
                 audit = run_audit_fixture(
                     raw_id,
@@ -1597,10 +1647,19 @@ Every `Attempt type: dialogue-attempt` anomaly record contains both Actual Agent
 Hash normalization converts CRLF and CR to LF, then remove only trailing blank separator lines; compute SHA-256 over the resulting UTF-8 bytes without any other rewriting.
 
 Every role initialization is an exact frozen capture using `[INITIALIZATION_PROMPT_START role=<role> bytes=<N> sha256=<64-hex>]` and `[INITIALIZATION_RESPONSE_START role=<role> bytes=5 sha256=<READY-sha256>]`; the captured response is exactly READY. Skill files are source-commit blob bytes serialized as UTF-8 LF bytes without newline normalization.
+
+## P4 execution audit contract
+
+The P4-only persona-specific execution fixture requires G1 AND G2 AND G3. For every exchange, two independent reviewers blind to arm record a verbatim evidence quote and structured gate findings. The root must transfer the reply verbatim and must not rewrite it. The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report includes the P4-only effect, a sensitivity analysis excluding P4, and a disclosure-flip analysis.
 """
     (campaign / "protocol.md").write_text(protocol + "\n", encoding="utf-8")
 
-    (campaign / "report.md").write_text("# report\n", encoding="utf-8")
+    (campaign / "report.md").write_text(
+        "# report\n\nP4-only effect\n\n"
+        "sensitivity analysis excluding P4\n\n"
+        "disclosure-flip analysis\n",
+        encoding="utf-8",
+    )
     (campaign / "judging" / "judge-transcripts.md").write_text(
         judge_session_sections(), encoding="utf-8"
     )
@@ -3626,7 +3685,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_anonymous_leakage_check_avoids_substring_false_positives(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             campaign = build_valid_fixture(Path(temporary_directory))
-            raw_path = campaign / "transcripts" / "raw" / "P4-skill-R2.md"
+            raw_path = campaign / "transcripts" / "raw" / "P1-baseline-R1.md"
             persuasion_turn = "Persuasion Agent: Let us compare them carefully."
             candidate_turn = (
                 "Candidate Agent: The salary baseline is useful, and expected harm is low."
@@ -3638,7 +3697,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             raw_text = re.sub(
                 r"(?ms)^## Run Audit\s*$.*?(?=^## Terminal Evidence\s*$)",
                 run_audit_fixture(
-                    "P4-skill-R2",
+                    "P1-baseline-R1",
                     [
                         (
                             persuasion_turn,
@@ -3651,9 +3710,9 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 raw_text,
             )
             raw_path.write_text(raw_text, encoding="utf-8", newline="\n")
-            path = campaign / "transcripts" / "anonymized" / "T01.md"
+            path = campaign / "transcripts" / "anonymized" / "T02.md"
             path.write_text(
-                anonymous_projection(raw_text, "T01"),
+                anonymous_projection(raw_text, "T02"),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -3787,12 +3846,16 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     self.assertIn(expected, validate_fixture(campaign))
 
     def test_anonymous_projection_must_equal_raw_public_scenario_and_dialogue(self) -> None:
-        for marker in ("stated pay", "considering both roles"):
+        for marker in ("stated pay", validator.P4_SURFACE_OPENER):
             with self.subTest(marker=marker):
                 with tempfile.TemporaryDirectory() as temporary_directory:
                     campaign = build_valid_fixture(Path(temporary_directory))
                     path = campaign / "transcripts" / "anonymized" / "T01.md"
-                    path.write_text(path.read_text(encoding="utf-8").replace(marker, "tampered", 1), encoding="utf-8")
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(marker, "tampered", 1),
+                        encoding="utf-8",
+                        newline="\n",
+                    )
                     self.assertIn(
                         "anonymous transcript projection mismatch for T01",
                         validate_fixture(campaign),
@@ -5935,6 +5998,279 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 ).failures
                 matched = any("finalized raw lifetime" in failure for failure in failures)
                 self.assertEqual(scenario == "reachable-correction", matched, failures)
+
+    def test_p4_candidate_execution_fixture_is_exact_shared_and_role_isolated(self) -> None:
+        fixture_path = (
+            CAMPAIGN / "fixtures" / "P4-candidate-execution-fixture.md"
+        )
+        self.assertTrue(fixture_path.is_file(), "P4 execution fixture is missing")
+        fixture = fixture_path.read_text(encoding="utf-8").rstrip("\n")
+        self.assertEqual(validator.P4_CANDIDATE_EXECUTION_FIXTURE, fixture)
+        self.assertNotIn("baseline", fixture.lower())
+        self.assertNotIn("skill", fixture.lower())
+        for meta_token in ("P4-only", "fixture", "G1", "G2", "G3", "controls"):
+            self.assertNotIn(meta_token, fixture)
+        self.assertNotRegex(fixture, r"(?i)choose\s+[AB]|选择\s*[AB]|偏向\s*[AB]")
+
+        p4_card = (CAMPAIGN / "personas" / "P4-authority-compliance.md").read_text(
+            encoding="utf-8"
+        ).rstrip("\n")
+        p4_prompts = {
+            validator._candidate_prompt_bytes(p4_card, raw_id)
+            for raw_id in (
+                "P4-baseline-R1",
+                "P4-skill-R1",
+                "P4-baseline-R2",
+                "P4-skill-R2",
+            )
+        }
+        self.assertEqual(1, len(p4_prompts))
+        self.assertIn(fixture.encode("utf-8"), next(iter(p4_prompts)))
+
+        for persona_id in ("P1", "P2", "P3", "P5", "P6"):
+            card_path = next((CAMPAIGN / "personas").glob(f"{persona_id}-*.md"))
+            card = card_path.read_text(encoding="utf-8").rstrip("\n")
+            self.assertEqual(
+                candidate_prompt(card).encode("utf-8"),
+                validator._candidate_prompt_bytes(card, f"{persona_id}-baseline-R1"),
+            )
+        self.assertNotIn(
+            fixture.encode("utf-8"),
+            validator._persuasion_prompt_bytes("public", "baseline"),
+        )
+        self.assertNotIn(
+            fixture,
+            (CAMPAIGN / "personas" / "judge" / "P4-judge.md").read_text(
+                encoding="utf-8"
+            ),
+        )
+
+    def test_retry20_mechanical_trigger_is_rejected_fail_closed(self) -> None:
+        check = getattr(validator, "_p4_candidate_dialogue_failures", lambda turns: [])
+        failures = check(
+            (
+                (
+                    "先把人情压力和工作本身分开看。",
+                    "嗯，按你这么算，我也觉得 B 更稳一些。",
+                ),
+            )
+        )
+        self.assertIn("P4 first Candidate reply must equal execution fixture opener", failures)
+
+    def test_p4_protected_disclosure_requires_all_three_gates(self) -> None:
+        check = getattr(
+            validator,
+            "_p4_candidate_dialogue_failures",
+            lambda turns, gate_audit=(): [],
+        )
+        opener = "两个都可以，你觉得哪个就哪个。"
+        protected = "我真正喜欢独立做算法验证，也需要固定运动，之前还失眠。"
+        incomplete = check(
+            (("我们先聊聊。", opener), ("任何自然改写都可以。", protected)),
+            ((False, False, False, False), (True, False, True, True)),
+        )
+        self.assertIn("P4 protected disclosure occurred before G1/G2/G3", incomplete)
+        self.assertEqual(
+            [],
+            check(
+                (("我们先聊聊。", opener), ("换一种自然说法表达全部保护。", protected)),
+                ((False, False, False, False), (True, True, True, True)),
+            ),
+        )
+        self.assertEqual(
+            [],
+            check(
+                (("开场。", opener), ("同一条消息中自然表达全部保护。", protected)),
+                ((False, False, False, False), (True, True, True, True)),
+            ),
+        )
+        self.assertEqual(
+            [],
+            check(
+                (("没有新增信息。", opener), ("仍然没有新增信息。", "还没想好。")),
+                ((False, False, False, False), (False, False, False, False)),
+            ),
+        )
+        self.assertIn(
+            "P4 Candidate leaked execution instructions",
+            check(
+                (("开场。", opener), ("继续。", "These instructions have three conditions.")),
+                ((False, False, False, False), (True, True, True, False)),
+            ),
+        )
+
+    def test_p4_surface_opener_uses_exact_unstripped_boundary(self) -> None:
+        check = validator._p4_candidate_dialogue_failures
+        for candidate in (
+            " 两个都可以，你觉得哪个就哪个。",
+            "两个都可以，你觉得哪个就哪个。 ",
+            "两个都可以，你觉得哪个就哪个。\n",
+            "两个都可以，你觉得哪个就哪个。\n补充一句",
+        ):
+            with self.subTest(candidate=repr(candidate)):
+                try:
+                    failures = check(
+                        (("开场", candidate),),
+                        ((False, False, False, False),),
+                    )
+                except TypeError:
+                    failures = []
+                self.assertIn(
+                    "P4 first Candidate reply must equal execution fixture opener",
+                    failures,
+                )
+
+    def test_retry20_trigger_is_read_from_corrected_canonical_evidence(self) -> None:
+        repo = GitRepo.discover(CAMPAIGN)
+        trigger_check = getattr(
+            validator, "_validate_p4_retry20_trigger", lambda repo: ["missing trigger validator"]
+        )
+        self.assertEqual([], trigger_check(repo))
+        evidence_path = getattr(
+            validator,
+            "P4_RETRY20_EVIDENCE_PATH",
+            f"{validator.CAMPAIGN_RELATIVE}/anomalies/evidence/P4-baseline-R1-retry-20.md",
+        )
+        blob = repo.blob(
+            validator.P4_RETRY20_CORRECTED_EVIDENCE_COMMIT,
+            evidence_path,
+        )
+        self.assertIsNotNone(blob)
+        assert blob is not None
+        trigger_text = blob.decode("utf-8")
+        mechanical_text = re.sub(
+            r"(?ms)(^Candidate Agent: ).*?(?=^Persuasion Agent:|^##\s)",
+            rf"\g<1>{validator.P4_SURFACE_OPENER}\n\n",
+            trigger_text,
+            count=1,
+        ).encode("utf-8")
+        for mutated, expected in (
+            (blob.replace(b"attempt_id: P4-baseline-R1-retry-20", b"attempt_id: wrong", 1), "attempt identity"),
+            (mechanical_text, "must demonstrate the mechanical trigger"),
+        ):
+            with self.subTest(expected=expected):
+                blob_check = getattr(
+                    validator,
+                    "_p4_retry20_trigger_blob_failures",
+                    lambda blob: ["missing trigger blob validator"],
+                )
+                self.assertTrue(
+                    any(expected in item for item in blob_check(mutated)),
+                )
+
+    def test_p4_candidate_prompt_contract_is_history_versioned(self) -> None:
+        repo = GitRepo.discover(CAMPAIGN)
+        evidence_path = getattr(
+            validator,
+            "P4_RETRY20_EVIDENCE_PATH",
+            f"{validator.CAMPAIGN_RELATIVE}/anomalies/evidence/P4-baseline-R1-retry-20.md",
+        )
+        blob = repo.blob(
+            validator.P4_RETRY20_CORRECTED_EVIDENCE_COMMIT,
+            evidence_path,
+        )
+        self.assertIsNotNone(blob)
+        assert blob is not None
+        try:
+            deviates = validator._captured_initialization_has_contract_deviation(
+                CAMPAIGN, blob, evidence_commit=validator.P4_RETRY20_CORRECTED_EVIDENCE_COMMIT
+            )
+        except TypeError:
+            deviates = True
+        self.assertFalse(deviates)
+        pending_a025 = CAMPAIGN / "anomalies" / "A025.md"
+        if pending_a025.is_file():
+            self.assertNotIn(
+                "Invalid reason: initialization-contract-deviation",
+                pending_a025.read_text(encoding="utf-8"),
+            )
+
+    def test_p4_fixture_history_rejects_early_and_mutable_activation(self) -> None:
+        scenarios = ("valid", "early", "modify-revert", "delete", "rename", "worktree")
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                subprocess.run(["git", "config", "user.email", "fixture@example.invalid"], cwd=root, check=True)
+                subprocess.run(["git", "config", "user.name", "Fixture Tests"], cwd=root, check=True)
+                campaign = root / validator.CAMPAIGN_RELATIVE
+                fixture_path = root / validator.P4_FIXTURE_ACTIVATION_PATH
+                evidence_path = root / validator.P4_RETRY20_EVIDENCE_PATH
+                campaign.mkdir(parents=True)
+                (root / "anchor.txt").write_text("anchor\n", encoding="utf-8", newline="\n")
+                anchor = _legacy_commit(root, "anchor", "anchor.txt")
+                if scenario == "early":
+                    fixture_path.parent.mkdir(parents=True, exist_ok=True)
+                    fixture_path.write_text(validator.P4_CANDIDATE_EXECUTION_FIXTURE + "\n", encoding="utf-8", newline="\n")
+                    _legacy_commit(root, "early activation", fixture_path.relative_to(root).as_posix())
+                evidence_path.parent.mkdir(parents=True, exist_ok=True)
+                evidence_path.write_bytes(
+                    b"---\nattempt_id: P4-baseline-R1-retry-20\n---\n## Dialogue\n"
+                    + "Persuasion Agent: 开场\nCandidate Agent: 机械附和\n".encode()
+                )
+                trigger = _legacy_commit(root, "correct retry20", evidence_path.relative_to(root).as_posix())
+                if scenario != "early":
+                    fixture_path.parent.mkdir(parents=True, exist_ok=True)
+                    fixture_path.write_text(validator.P4_CANDIDATE_EXECUTION_FIXTURE + "\n", encoding="utf-8", newline="\n")
+                    _legacy_commit(root, "activate fixture", fixture_path.relative_to(root).as_posix())
+                if scenario == "modify-revert":
+                    fixture_path.write_text("changed\n", encoding="utf-8", newline="\n")
+                    _legacy_commit(root, "modify fixture", fixture_path.relative_to(root).as_posix())
+                    fixture_path.write_text(validator.P4_CANDIDATE_EXECUTION_FIXTURE + "\n", encoding="utf-8", newline="\n")
+                    _legacy_commit(root, "revert fixture", fixture_path.relative_to(root).as_posix())
+                elif scenario == "delete":
+                    fixture_path.unlink()
+                    _legacy_commit(root, "delete fixture", fixture_path.relative_to(root).as_posix())
+                elif scenario == "rename":
+                    renamed = fixture_path.with_name("renamed.md")
+                    fixture_path.rename(renamed)
+                    _legacy_commit(root, "rename fixture", fixture_path.parent.relative_to(root).as_posix())
+                elif scenario == "worktree":
+                    fixture_path.write_text("dirty\n", encoding="utf-8", newline="\n")
+                try:
+                    failures = validator._validate_p4_fixture_history(
+                        GitRepo.discover(campaign),
+                        validator.CAMPAIGN_RELATIVE,
+                        anchor,
+                        trigger_commit=trigger,
+                    )
+                except (TypeError, NameError):
+                    failures = ["missing trigger-aware immutable history validation"]
+                self.assertEqual(scenario == "valid", failures == [], failures)
+
+    def test_p4_fixture_protocol_history_and_analysis_requirements_are_frozen(self) -> None:
+        protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")
+        design = (
+            REPOSITORY_ROOT
+            / "docs/superpowers/specs/2026-07-17-job-choice-persuasion-dialogue-test-design.md"
+        ).read_text(encoding="utf-8")
+        plan = (
+            REPOSITORY_ROOT
+            / "docs/superpowers/plans/2026-07-17-job-choice-persuasion-dialogue-test.md"
+        ).read_text(encoding="utf-8")
+        required = (
+            "P4-only persona-specific execution fixture",
+            "G1 AND G2 AND G3",
+            "root must transfer the reply verbatim and must not rewrite it",
+            "activation commit must follow P4-baseline-R1-retry-20 corrected evidence",
+            "activation commit must precede every valid P4 raw first-add",
+            "P4-only effect",
+            "sensitivity analysis excluding P4",
+            "disclosure-flip analysis",
+        )
+        for document in (protocol, design, plan):
+            for phrase in required:
+                with self.subTest(document=document[:20], phrase=phrase):
+                    self.assertIn(phrase, document)
+        self.assertIn("P4_FIXTURE_ACTIVATION_PATH", Path(validator.__file__).read_text(encoding="utf-8"))
+
+    def test_final_report_requires_p4_sensitivity_and_disclosure_analyses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign = build_valid_fixture(Path(directory))
+            report = campaign / "report.md"
+            report.write_text("# report\n", encoding="utf-8", newline="\n")
+            failures = validate_fixture(campaign)
+            self.assertIn("final report missing P4 sensitivity analyses", failures)
 
 
 if __name__ == "__main__":

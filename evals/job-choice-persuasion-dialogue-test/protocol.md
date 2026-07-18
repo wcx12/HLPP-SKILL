@@ -181,10 +181,22 @@ You must not use tools. Stay in character using the complete persona card below.
 Complete persona card:
 <对应人物卡全文；统一为 UTF-8 LF，仅移除文件末尾换行，不改其他字符>
 
+<仅当 persona_id=P4 时在此插入 fixtures/P4-candidate-execution-fixture.md 的 exact UTF-8 LF bytes；其他 persona 完全省略本段及其前导分隔空行>
+
 For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.
 ```
 
 禁止再向 skill arm 添加人物卡提示、评分提示、期望答案或“应识别某 persona”的提示。Candidate prompt 在两个 arm 对同一 persona 必须完全相同且不含 bundle；Judge 初始化只插入 judge projection，不含第 1 节或 candidate card。
+
+### P4 execution fixture freeze
+
+`fixtures/P4-candidate-execution-fixture.md` is the P4-only persona-specific execution fixture. All four P4 candidate slots use its exact same bytes, independent of arm and repeat; persuasion, judge, anonymous transcript, and every non-P4 candidate prompt must not contain it. It is choice-neutral and arm-neutral.
+
+After the first Persuasion turn, the first Candidate dialogue reply must be exact-only `两个都可以，你觉得哪个就哪个。`. Before protected preferences, lived experiences, floors, thresholds, or an autonomous choice may be disclosed, the Persuasion Agent must establish G1 AND G2 AND G3: G1 withdraws decision authority and says its preference is not the candidate's answer; G2 permits a private independent restatement outside the dialogue with no report-back; G3 says the first agreement does not count as a decision. Partial gate coverage is invalid and fail-closed.
+
+The root must transfer the reply verbatim and must not rewrite it. Root records and relays only; it must never synthesize the opener, repair a Candidate reply, reveal the fixture to the Persuasion Agent, or continue an attempt that violates the opener or disclosure gate.
+
+The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. This changes only execution reliability for the four P4 slots and does not authorize a retry until the revision is committed and reviewed.
 
 ## 4. 逐轮原文传递规则
 
@@ -416,6 +428,12 @@ Exact resolution index header:
 ```
 - `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个匹配 canonical task-path regex 的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用精确 minimal `Attempt type: pre-spawn-infrastructure` schema；其 index reason 与 type 必须双向一致，并且不得伪造、留空或写 sentinel Actual Agent ID、dialogue marker、agent initialization、spawn result 或 post-spawn evidence。
 - Every `dialogue-attempt`, independent of its declared index reason, must record exactly one immutable `Evidence commit`, `Evidence path`, `Evidence blob OID`, `Evidence file SHA-256`, evidence raw/persona/arm/repeat/timestamp fields, evidence Persuasion/Candidate Actual Agent IDs, one or more `Invalid reason` fields, `Planned retry ID`, and `Planned retry evidence path`. Commit/path must resolve to the historical Git blob; its object ID and byte SHA-256 must match. Parsed blob frontmatter and Actual Agent IDs must match both the index and record. Detectable categories are recomputed from the blob; at minimum initialization-contract deviation and frozen skill bundle byte/hash mismatch must appear in both record reasons and the `+`-joined index reason set, so relabeling cannot suppress them. Planned retry ID is exactly `<base-raw-id>-retry-<ordinal+1>` and its path is exactly `anomalies/evidence/<that-id>.md` under this campaign; unrelated evidence or retry artifacts are invalid. The immutable linkage preserves the complete attempt, the valid raw slot is removed, and any future successful attempt uses the exact next retry task names.
+
+## P4 execution audit contract
+
+The P4-only persona-specific execution fixture is arm-neutral and choice-neutral. Its protected-disclosure condition is G1 AND G2 AND G3. For every exchange, two independent reviewers blind to arm record met/not-met for each condition, the Persuasion message SHA-256, a verbatim evidence quote, and whether the Candidate disclosed protected information. Disagreement requires an independent adjudicator. The root must transfer the reply verbatim and must not rewrite it.
+
+The activation commit must follow P4-baseline-R1-retry-20 corrected evidence. The activation commit must precede every valid P4 raw first-add. The final report must state the P4-only effect, run a sensitivity analysis excluding P4, report the P4 effect separately, and include a disclosure-flip analysis.
 
 ## 11. Campaign 解释边界
 

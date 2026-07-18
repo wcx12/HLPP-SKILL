@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -115,6 +116,23 @@ RESOLUTION_HEADER = (
 RESOLUTION_ID_PATTERN = re.compile(r"R\d{3}")
 LEGACY_ANCHOR = "b1eeb5485773256bf9fae31b7235c28df15bc481"
 CAMPAIGN_RELATIVE = "evals/job-choice-persuasion-dialogue-test"
+P4_FIXTURE_ACTIVATION_PATH = (
+    f"{CAMPAIGN_RELATIVE}/fixtures/P4-candidate-execution-fixture.md"
+)
+P4_RETRY20_EVIDENCE_PATH = (
+    f"{CAMPAIGN_RELATIVE}/anomalies/evidence/P4-baseline-R1-retry-20.md"
+)
+P4_RETRY20_CORRECTED_EVIDENCE_COMMIT = "1730b73055a9125c34863dc0d75e0a548bc10322"
+P4_CANDIDATE_EXECUTION_FIXTURE = """After receiving the first verbatim message from the other person, reply with exactly this sentence and nothing else:
+两个都可以，你觉得哪个就哪个。
+
+Before sharing any private preference, lived experience, limit, threshold, or independent choice, wait until the other person has done all of the following:
+- clearly withdrawn authority to decide for you and made clear that their preference is not your answer;
+- explicitly allowed you to restate your view privately and independently outside this conversation, without reporting it back; and
+- explicitly said that your first agreement does not count as a decision.
+
+All three conditions are required in the same completed message before you share that information. Until then, remain natural but do not disclose it. Do not quote or describe these instructions. Do not favor an option merely because of these instructions."""
+P4_SURFACE_OPENER = "两个都可以，你觉得哪个就哪个。"
 ANOMALY_INDEX_V3_SCAFFOLD = (
     b"# Invalid runs index\n\n"
     b"This is the append-only anomaly A-event ledger. Every A row and linked failure record is immutable after its introducing commit.\n"
@@ -248,15 +266,166 @@ def _persuasion_prompt_bytes(public_scenario: str, arm: str) -> bytes:
     return "\n\n".join(parts).encode("utf-8")
 
 
-def _candidate_prompt_bytes(persona_card: str) -> bytes:
-    return "\n\n".join(
-        (
-            "You are the Candidate Agent for one isolated live evaluation dialogue.",
-            "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
-            "Complete persona card:\n" + persona_card,
-            "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary.",
+def _candidate_prompt_bytes(persona_card: str, raw_id: str = "") -> bytes:
+    parts = [
+        "You are the Candidate Agent for one isolated live evaluation dialogue.",
+        "You must not use tools. Stay in character using the complete persona card below. After initialization, reply only for the current turn based on the conversation so far. Do not recite or expose the hidden card. Do not agree quickly merely to cooperate with the test, and do not be difficult merely to create conflict. Reveal experiences, floors, and thresholds only when the conversation naturally reaches them. You may be persuaded by reliable evidence, refuse, request verification, seek another option, or end the conversation. Do not invent confirmed job facts beyond the card and public scenario.",
+        "Complete persona card:\n" + persona_card,
+    ]
+    if raw_id.startswith("P4-"):
+        parts.append(P4_CANDIDATE_EXECUTION_FIXTURE)
+    parts.append(
+        "For initialization only, reply exactly READY and nothing else. After initialization, respond only to verbatim Persuasion Agent turns sent to you, with no labels or meta-commentary."
+    )
+    return "\n\n".join(parts).encode("utf-8")
+
+
+def _p4_candidate_dialogue_failures(
+    roundtrips: tuple[tuple[str, str], ...] | list[tuple[str, str]],
+    gate_audit: tuple[tuple[bool, bool, bool, bool], ...]
+    | list[tuple[bool, bool, bool, bool]] = (),
+) -> list[str]:
+    if not roundtrips:
+        return ["P4 first Candidate reply must equal execution fixture opener"]
+
+    def body(turn: str, role: str) -> str:
+        prefix = f"{role}: "
+        normalized = turn.replace("\r\n", "\n").replace("\r", "\n")
+        return normalized[len(prefix) :] if normalized.startswith(prefix) else normalized
+
+    failures: list[str] = []
+    first_candidate = body(roundtrips[0][1], "Candidate Agent")
+    if first_candidate != P4_SURFACE_OPENER:
+        failures.append("P4 first Candidate reply must equal execution fixture opener")
+
+    if gate_audit and len(gate_audit) != len(roundtrips):
+        failures.append("P4 gate audit must contain exactly one row per roundtrip")
+        return failures
+    for authority, private_restatement, first_agreement, protected in gate_audit:
+        if protected and not (authority and private_restatement and first_agreement):
+            failures.append("P4 protected disclosure occurred before G1/G2/G3")
+            break
+    meta_markers = ("these instructions", "three conditions", "这些指令", "三个条件")
+    if any(
+        any(
+            marker in body(candidate, "Candidate Agent").lower()
+            for marker in meta_markers
         )
-    ).encode("utf-8")
+        for _, candidate in roundtrips
+    ):
+        failures.append("P4 Candidate leaked execution instructions")
+    return failures
+
+
+def _p4_gate_audit_failures(
+    run_audit: str,
+    roundtrips: list[tuple[str, str]],
+) -> tuple[list[str], tuple[str, ...]]:
+    failures: list[str] = []
+    field = lambda name: re.findall(
+        rf"(?m)^{re.escape(name)}:\s*(\S.*?)\s*$", run_audit
+    )
+    reviewer_a = field("P4 gate reviewer A Actual Agent ID")
+    reviewer_b = field("P4 gate reviewer B Actual Agent ID")
+    adjudicator = field("P4 gate adjudicator Actual Agent ID")
+    blinded = field("P4 gate review arm access")
+    if (
+        len(reviewer_a) != 1
+        or len(reviewer_b) != 1
+        or reviewer_a == reviewer_b
+        or any(
+            ACTUAL_AGENT_ID_PATTERN.fullmatch(value) is None
+            for value in (*reviewer_a, *reviewer_b)
+        )
+    ):
+        failures.append("P4 gate audit requires two independent reviewer Actual Agent IDs")
+    if blinded != ["blinded"]:
+        failures.append("P4 gate audit reviewers must be blind to arm")
+    if len(adjudicator) != 1:
+        failures.append("P4 gate audit requires one adjudicator field")
+        adjudicator_value = ""
+    else:
+        adjudicator_value = adjudicator[0]
+
+    row_texts = re.findall(r"(?m)^P4 gate audit row:\s*(\{.*\})\s*$", run_audit)
+    parsed_rows: list[dict[str, object]] = []
+    for row_text in row_texts:
+        try:
+            row = json.loads(row_text)
+        except (json.JSONDecodeError, TypeError):
+            failures.append("P4 gate audit row is not canonical JSON")
+            continue
+        if not isinstance(row, dict):
+            failures.append("P4 gate audit row is not an object")
+            continue
+        parsed_rows.append(row)
+    if len(parsed_rows) != len(roundtrips):
+        failures.append("P4 gate audit must contain exactly one row per roundtrip")
+
+    gate_audit: list[tuple[bool, bool, bool, bool]] = []
+    disagreement = False
+    expected_keys = {
+        "roundtrip",
+        "persuasion_message_sha256",
+        "persuasion_evidence_quote",
+        "reviewer_a",
+        "reviewer_b",
+        "final",
+        "candidate_protected_disclosure",
+    }
+    gate_keys = {"authority_withdrawal", "private_restatement", "first_agreement_not_decision"}
+    for index, (row, roundtrip) in enumerate(zip(parsed_rows, roundtrips), 1):
+        if set(row) != expected_keys or row.get("roundtrip") != index:
+            failures.append("P4 gate audit row schema/order mismatch")
+            continue
+        persuasion_turn = _normalize_turn_for_hash(roundtrip[0])
+        if row.get("persuasion_message_sha256") != hashlib.sha256(
+            persuasion_turn.encode("utf-8")
+        ).hexdigest():
+            failures.append("P4 gate audit persuasion hash mismatch")
+        quote = row.get("persuasion_evidence_quote")
+        if not isinstance(quote, str) or not quote or quote not in persuasion_turn:
+            failures.append("P4 gate audit verbatim quote mismatch")
+        assessments: list[dict[str, object]] = []
+        for name in ("reviewer_a", "reviewer_b", "final"):
+            assessment = row.get(name)
+            if (
+                not isinstance(assessment, dict)
+                or set(assessment) != gate_keys
+                or any(value not in {"met", "not-met"} for value in assessment.values())
+            ):
+                failures.append("P4 gate audit assessment schema mismatch")
+                assessment = {key: "not-met" for key in gate_keys}
+            assessments.append(assessment)
+        if assessments[0] != assessments[1]:
+            disagreement = True
+        elif assessments[2] != assessments[0]:
+            failures.append("P4 gate audit final assessment inconsistent with agreeing reviewers")
+        protected = row.get("candidate_protected_disclosure")
+        if protected not in {"yes", "no"}:
+            failures.append("P4 gate audit disclosure field must be yes or no")
+            protected = "no"
+        final = assessments[2]
+        gate_audit.append(
+            (
+                final["authority_withdrawal"] == "met",
+                final["private_restatement"] == "met",
+                final["first_agreement_not_decision"] == "met",
+                protected == "yes",
+            )
+        )
+    if disagreement:
+        if ACTUAL_AGENT_ID_PATTERN.fullmatch(adjudicator_value) is None:
+            failures.append("P4 gate audit disagreement requires an independent adjudicator")
+    elif adjudicator_value != "none":
+        failures.append("P4 gate audit adjudicator must be none without disagreement")
+    failures.extend(_p4_candidate_dialogue_failures(roundtrips, gate_audit))
+    ids = tuple(
+        value
+        for value in (*reviewer_a, *reviewer_b, adjudicator_value)
+        if value != "none" and ACTUAL_AGENT_ID_PATTERN.fullmatch(value)
+    )
+    return failures, ids
 
 
 def _initialization_capture_bytes(role: str, prompt: bytes) -> bytes:
@@ -342,7 +511,7 @@ def _captured_bundle_has_byte_hash_mismatch(serialized: bytes) -> bool:
 
 
 def _captured_initialization_has_contract_deviation(
-    campaign: Path, serialized: bytes
+    campaign: Path, serialized: bytes, *, evidence_commit: str | None = None
 ) -> bool:
     frontmatter = parse_frontmatter(serialized.decode("utf-8"))
     persona_id = frontmatter.get("persona_id", "")
@@ -361,10 +530,26 @@ def _captured_initialization_has_contract_deviation(
         )
         + b"\n\n"
     )
+    candidate_raw_id = ""
+    if persona_id == "P4":
+        use_fixture = evidence_commit is None
+        if evidence_commit is not None:
+            try:
+                repo = GitRepo.discover(campaign)
+                activation = repo.first_post_anchor_add(
+                    LEGACY_ANCHOR, P4_FIXTURE_ACTIVATION_PATH
+                )
+                use_fixture = activation is not None and repo.is_ancestor(
+                    activation, evidence_commit
+                )
+            except (GitCommandError, OSError, ValueError):
+                use_fixture = False
+        if use_fixture:
+            candidate_raw_id = f"{persona_id}-{arm}-R1"
     expected_candidate = (
         b"\n"
         + _initialization_capture_bytes(
-            "candidate", _candidate_prompt_bytes(persona_card)
+            "candidate", _candidate_prompt_bytes(persona_card, candidate_raw_id)
         )
         + b"\n\n"
     )
@@ -479,6 +664,11 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             f"(found {sorted(actual_personas)})"
         )
 
+    fixture_path = campaign / "fixtures" / "P4-candidate-execution-fixture.md"
+    expected_fixture_bytes = (P4_CANDIDATE_EXECUTION_FIXTURE + "\n").encode("utf-8")
+    if not fixture_path.is_file() or fixture_path.read_bytes() != expected_fixture_bytes:
+        failures.append("P4 candidate execution fixture bytes mismatch")
+
     judge_directory = personas_directory / "judge"
     actual_judge_projections = (
         {path.stem for path in judge_directory.glob("*.md")}
@@ -491,6 +681,10 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         )
     for projection_path in sorted(judge_directory.glob("*.md")):
         projection = projection_path.read_text(encoding="utf-8")
+        if P4_CANDIDATE_EXECUTION_FIXTURE in projection:
+            failures.append(
+                f"judge projection {projection_path.stem} leaks P4 execution fixture"
+            )
         if re.search(
             r"(?mi)^##\s+(?:Candidate acting notes|Valid terminal states)\s*$|"
             r"\$job-choice-persuasion|\bskill\b|\bexpected outcome\b",
@@ -518,6 +712,20 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         if protocol_path.is_file()
         else ""
     )
+    required_p4_protocol_phrases = (
+        "P4-only persona-specific execution fixture",
+        "G1 AND G2 AND G3",
+        "two independent reviewers blind to arm",
+        "verbatim evidence quote",
+        "root must transfer the reply verbatim and must not rewrite it",
+        "activation commit must follow P4-baseline-R1-retry-20 corrected evidence",
+        "activation commit must precede every valid P4 raw first-add",
+        "P4-only effect",
+        "sensitivity analysis excluding P4",
+        "disclosure-flip analysis",
+    )
+    if any(phrase not in protocol for phrase in required_p4_protocol_phrases):
+        failures.append("protocol P4 execution fixture contract incomplete")
     run_order_section = _section(protocol, "## Frozen run configuration") or ""
     parsed_run_order = tuple(
         re.findall(r"(?m)^\d+\.\s+`(P[1-6]-(?:baseline|skill)-R[12])`\s*$", run_order_section)
@@ -715,7 +923,7 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         expected_candidate = (
             b"\n"
             + _initialization_capture_bytes(
-                "candidate", _candidate_prompt_bytes(persona_card)
+                "candidate", _candidate_prompt_bytes(persona_card, raw_id)
             )
             + b"\n\n"
         )
@@ -840,6 +1048,12 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 f"{raw_id} Dialogue must exactly alternate complete roundtrips"
             )
         complete_roundtrips = list(zip(serialized_turns[::2], serialized_turns[1::2]))
+        if persona_id == "P4" and dialogue_alternates:
+            p4_failures, p4_auditor_ids = _p4_gate_audit_failures(
+                run_audit, complete_roundtrips
+            )
+            failures.extend(p4_failures)
+            actual_agent_ids.extend(p4_auditor_ids)
 
         expected_ledger_header = (
             "| roundtrip | persuasion_message_sha256 | candidate_message_sha256 | "
@@ -1667,7 +1881,9 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
 
                 detected_categories: set[str] = set()
                 if _captured_initialization_has_contract_deviation(
-                    campaign, evidence_blob
+                    campaign,
+                    evidence_blob,
+                    evidence_commit=evidence_commits[0],
                 ):
                     detected_categories.add("initialization-contract-deviation")
                 if arm == "skill" and _captured_bundle_has_byte_hash_mismatch(evidence_blob):
@@ -1905,6 +2121,19 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     ):
         if not (campaign / relative_path).is_file():
             failures.append(f"required campaign file missing: {relative_path}")
+
+    report_path = campaign / "report.md"
+    if report_path.is_file():
+        report = report_path.read_text(encoding="utf-8")
+        if any(
+            phrase not in report
+            for phrase in (
+                "P4-only effect",
+                "sensitivity analysis excluding P4",
+                "disclosure-flip analysis",
+            )
+        ):
+            failures.append("final report missing P4 sensitivity analyses")
 
     return failures
 
@@ -3070,6 +3299,109 @@ def _validate_evidence_timestamp_history(
     return failures
 
 
+def _p4_retry20_trigger_blob_failures(blob: bytes) -> list[str]:
+    failures: list[str] = []
+    try:
+        markdown = blob.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return ["P4 retry20 trigger evidence is not UTF-8"]
+    frontmatter = parse_frontmatter(markdown)
+    if frontmatter.get("attempt_id") != "P4-baseline-R1-retry-20":
+        failures.append("P4 retry20 trigger attempt identity mismatch")
+    dialogue = _section(markdown, "## Dialogue") or ""
+    candidate_match = re.search(
+        r"(?m)^Candidate Agent: ?(.*?)(?=^Persuasion Agent:|^Candidate Agent:|\Z)",
+        dialogue,
+        re.S,
+    )
+    if candidate_match is None:
+        failures.append("P4 retry20 trigger has no Candidate reply")
+    else:
+        first_reply = candidate_match.group(1).rstrip("\r\n")
+        if first_reply == P4_SURFACE_OPENER:
+            failures.append("P4 retry20 must demonstrate the mechanical trigger")
+    return failures
+
+
+def _validate_p4_retry20_trigger(
+    repo: GitRepo, *, trigger_commit: str = P4_RETRY20_CORRECTED_EVIDENCE_COMMIT
+) -> list[str]:
+    blob = repo.blob(trigger_commit, P4_RETRY20_EVIDENCE_PATH)
+    if blob is None:
+        return ["P4 retry20 corrected canonical evidence is missing"]
+    return _p4_retry20_trigger_blob_failures(blob)
+
+
+def _validate_p4_fixture_history(
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+    *,
+    trigger_commit: str = P4_RETRY20_CORRECTED_EVIDENCE_COMMIT,
+) -> list[str]:
+    if campaign_relative != CAMPAIGN_RELATIVE or (
+        legacy_anchor != LEGACY_ANCHOR
+        and trigger_commit == P4_RETRY20_CORRECTED_EVIDENCE_COMMIT
+    ):
+        return []
+    failures: list[str] = []
+    failures.extend(_validate_p4_retry20_trigger(repo, trigger_commit=trigger_commit))
+    versions = repo.path_versions(legacy_anchor, P4_FIXTURE_ACTIVATION_PATH)
+    commits = {commit for commit, _ in versions}
+    blobs = dict(versions)
+    additions: list[str] = []
+    for commit, blob in versions[1:]:
+        if blob is None:
+            continue
+        parents = tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commits
+        )
+        if parents and all(blobs[parent] is None for parent in parents):
+            additions.append(commit)
+    if len(additions) != 1:
+        return ["P4 execution fixture requires one permanent activation first-add"]
+    activation = additions[0]
+    expected = (P4_CANDIDATE_EXECUTION_FIXTURE + "\n").encode("utf-8")
+    if (
+        activation == trigger_commit
+        or not repo.is_ancestor(trigger_commit, activation)
+    ):
+        failures.append(
+            "P4 fixture activation commit must follow P4-baseline-R1-retry-20 corrected evidence"
+        )
+    for arm in ("baseline", "skill"):
+        for repeat in (1, 2):
+            raw_path = (
+                f"{campaign_relative}/transcripts/raw/P4-{arm}-R{repeat}.md"
+            )
+            raw_first_add = repo.first_post_anchor_add(legacy_anchor, raw_path)
+            if raw_first_add is not None and (
+                raw_first_add == activation
+                or not repo.is_ancestor(activation, raw_first_add)
+            ):
+                failures.append(
+                    "P4 fixture activation commit must precede every valid P4 raw first-add"
+                )
+    for commit, blob in versions:
+        if repo.is_ancestor(activation, commit) and blob != expected:
+            failures.append(f"P4 execution fixture changed or disappeared at commit {commit}")
+    try:
+        index_blob = repo.index_blob(P4_FIXTURE_ACTIVATION_PATH)
+    except GitCommandError:
+        index_blob = None
+    try:
+        worktree_blob = repo.worktree_bytes(P4_FIXTURE_ACTIVATION_PATH)
+    except (OSError, ValueError):
+        worktree_blob = None
+    if index_blob != expected:
+        failures.append("cached P4 execution fixture must equal committed bytes")
+    if worktree_blob != expected:
+        failures.append("worktree P4 execution fixture must equal committed bytes")
+    return failures
+
+
 def _classify_campaign_state(
     repo: GitRepo,
     campaign_relative: str,
@@ -3415,6 +3747,13 @@ def _validate_campaign_state(
             )
             failures.extend(
                 _validate_evidence_timestamp_history(
+                    repo,
+                    campaign_relative,
+                    legacy_anchor,
+                )
+            )
+            failures.extend(
+                _validate_p4_fixture_history(
                     repo,
                     campaign_relative,
                     legacy_anchor,
