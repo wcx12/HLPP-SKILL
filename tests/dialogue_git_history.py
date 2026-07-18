@@ -24,6 +24,24 @@ class GitCommandError(RuntimeError):
 class GitRepo:
     root: Path
 
+    @staticmethod
+    def audit_environment(*, trusted_config: bool = False) -> dict[str, str]:
+        environment = os.environ.copy()
+        environment["GIT_NO_REPLACE_OBJECTS"] = "1"
+        if trusted_config:
+            environment["GIT_ATTR_NOSYSTEM"] = "1"
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            environment["GIT_CONFIG_GLOBAL"] = os.devnull
+            environment.pop("GIT_CONFIG_PARAMETERS", None)
+            for name in tuple(environment):
+                if (
+                    name == "GIT_CONFIG_COUNT"
+                    or name.startswith("GIT_CONFIG_KEY_")
+                    or name.startswith("GIT_CONFIG_VALUE_")
+                ):
+                    environment.pop(name, None)
+        return environment
+
     @classmethod
     def discover(cls, path: Path) -> "GitRepo":
         try:
@@ -38,6 +56,7 @@ class GitRepo:
             completed = subprocess.run(
                 ["git", "rev-parse", "--show-toplevel"],
                 cwd=start,
+                env=cls.audit_environment(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
@@ -56,6 +75,7 @@ class GitRepo:
         completed = subprocess.run(
             ["git", *args],
             cwd=self.root,
+            env=self.audit_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -78,6 +98,7 @@ class GitRepo:
         completed = subprocess.run(
             ["git", "cat-file", "-e", f"{commit}:{relative_path}"],
             cwd=self.root,
+            env=self.audit_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -94,10 +115,17 @@ class GitRepo:
             return None
         return self.text("rev-parse", f"{commit}:{relative_path}")
 
+    def index_blob(self, relative_path: str) -> bytes | None:
+        staged_entry = self.bytes("ls-files", "--stage", "-z", "--", relative_path)
+        if not staged_entry:
+            return None
+        return self.bytes("cat-file", "blob", f":{relative_path}")
+
     def is_ancestor(self, older: str, newer: str = "HEAD") -> bool:
         completed = subprocess.run(
             ["git", "merge-base", "--is-ancestor", older, newer],
             cwd=self.root,
+            env=self.audit_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -194,7 +222,7 @@ class GitRepo:
         return attributes
 
     def trusted_attributes(
-        self, relative_paths: tuple[str, ...]
+        self, relative_paths: tuple[str, ...], *, cached: bool = False
     ) -> dict[str, dict[str, str]]:
         if not relative_paths:
             return {}
@@ -210,6 +238,7 @@ class GitRepo:
         local_config = subprocess.run(
             ["git", "config", "--local", "--get-all", "core.attributesFile"],
             cwd=self.root,
+            env=self.audit_environment(trusted_config=True),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -220,25 +249,18 @@ class GitRepo:
                 local_config.returncode,
                 local_config.stderr,
             )
-        if local_config.returncode == 0 and local_config.stdout.strip():
+        if local_config.returncode == 0:
             raise ValueError(
                 "untrusted Git attribute source: local core.attributesFile is forbidden"
             )
 
-        trusted_environment = os.environ.copy()
-        trusted_environment["GIT_ATTR_NOSYSTEM"] = "1"
-        trusted_environment["GIT_CONFIG_NOSYSTEM"] = "1"
-        trusted_environment["GIT_CONFIG_GLOBAL"] = os.devnull
-        trusted_environment.pop("GIT_CONFIG_PARAMETERS", None)
-        for name in tuple(trusted_environment):
-            if (
-                name == "GIT_CONFIG_COUNT"
-                or name.startswith("GIT_CONFIG_KEY_")
-                or name.startswith("GIT_CONFIG_VALUE_")
-            ):
-                trusted_environment.pop(name, None)
+        trusted_environment = self.audit_environment(trusted_config=True)
+        command = ["git", "check-attr"]
+        if cached:
+            command.append("--cached")
+        command.extend(("-z", "text", "eol", "--", *relative_paths))
         completed = subprocess.run(
-            ["git", "check-attr", "-z", "text", "eol", "--", *relative_paths],
+            command,
             cwd=self.root,
             env=trusted_environment,
             stdout=subprocess.PIPE,
@@ -252,6 +274,22 @@ class GitRepo:
                 completed.stderr,
             )
         return self._parse_attributes(completed.stdout, relative_paths)
+
+    def replace_refs(self) -> tuple[str, ...]:
+        return tuple(
+            line
+            for line in self.text(
+                "for-each-ref", "--format=%(refname)", "refs/replace/"
+            ).splitlines()
+            if line
+        )
+
+    def require_no_replace_refs(self) -> None:
+        refs = self.replace_refs()
+        if refs:
+            raise ValueError(
+                "untrusted Git replace ref is forbidden: " + ", ".join(refs)
+            )
 
     def worktree_bytes(self, relative_path: str) -> bytes:
         if Path(relative_path).is_absolute():

@@ -1177,7 +1177,16 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 failures,
             )
             self.assertFalse(
-                any("effective attributes" in failure for failure in failures), failures
+                any(
+                    "effective attributes" in failure
+                    and "cached effective attributes" not in failure
+                    for failure in failures
+                ),
+                failures,
+            )
+            self.assertTrue(
+                any("cached effective attributes" in failure for failure in failures),
+                failures,
             )
 
     def test_nested_attributes_cannot_be_masked_by_info_attributes(self) -> None:
@@ -1242,6 +1251,165 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any("untrusted Git attribute source" in failure for failure in failures),
                 failures,
+            )
+
+            subprocess.run(
+                ["git", "config", "--local", "core.attributesFile", ""],
+                cwd=repository,
+                check=True,
+            )
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("untrusted Git attribute source" in failure for failure in failures),
+                failures,
+            )
+
+    def test_precommit_rejects_staged_nested_attribute_override_hidden_in_worktree(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            nested = campaign / "personas" / ".gitattributes"
+            nested.write_text(
+                "P1-cash-need.md -text\n", encoding="utf-8", newline="\n"
+            )
+            subprocess.run(
+                ["git", "add", "--", nested.relative_to(repository)],
+                cwd=repository,
+                check=True,
+            )
+            nested.write_text(
+                "P1-cash-need.md text eol=lf\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("cached effective attributes" in failure for failure in failures),
+                failures,
+            )
+
+    def test_precommit_rejects_staged_root_attributes_with_restored_worktree(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            attributes = repository / ".gitattributes"
+            original = attributes.read_bytes()
+            attributes.write_bytes(b"* -text\n")
+            subprocess.run(
+                ["git", "add", "--", ".gitattributes"],
+                cwd=repository,
+                check=True,
+            )
+            attributes.write_bytes(original)
+
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("index root .gitattributes" in failure for failure in failures),
+                failures,
+            )
+
+    def test_precommit_validates_staged_campaign_blob_bytes(self) -> None:
+        mutations = (
+            (b"\xff\n", "index strict UTF-8"),
+            (b"\xef\xbb\xbftext\n", "index UTF-8 BOM"),
+            (b"text\r\n", "index CR byte"),
+        )
+        for body, expected in mutations:
+            with self.subTest(expected=expected):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    campaign = build_valid_fixture(Path(temporary_directory))
+                    anchor = fixture_anchor(campaign)
+                    repository = campaign.parent
+                    pending = campaign / "pending.md"
+                    pending.write_bytes(b"harmless worktree\n")
+                    oid = subprocess.check_output(
+                        ["git", "hash-object", "-w", "--stdin"],
+                        cwd=repository,
+                        input=body,
+                    ).decode("ascii").strip()
+                    subprocess.run(
+                        [
+                            "git",
+                            "update-index",
+                            "--add",
+                            "--cacheinfo",
+                            "100644",
+                            oid,
+                            pending.relative_to(repository).as_posix(),
+                        ],
+                        cwd=repository,
+                        check=True,
+                    )
+
+                    failures = validate_campaign(
+                        campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+                    )
+                    self.assertTrue(
+                        any(expected in failure for failure in failures), failures
+                    )
+
+    def test_precommit_preserves_legitimate_staged_s0_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            pending = campaign / "pending.md"
+            pending.write_text(
+                "# Canonical pending S0 artifact\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            subprocess.run(
+                ["git", "add", "--", pending.relative_to(repository)],
+                cwd=repository,
+                check=True,
+            )
+
+            result = _validate_campaign_state(
+                campaign,
+                ValidationPhase.PRECOMMIT,
+                legacy_anchor=anchor,
+            )
+            self.assertEqual(CampaignState.S0, result.state)
+            self.assertEqual((), result.failures)
+
+    def test_validator_rejects_replace_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            anchor = fixture_anchor(campaign)
+            repository = campaign.parent
+            tree = subprocess.check_output(
+                ["git", "rev-parse", "HEAD^{tree}"], cwd=repository, text=True
+            ).strip()
+            replacement = subprocess.check_output(
+                ["git", "commit-tree", tree, "-m", "replacement"],
+                cwd=repository,
+                text=True,
+            ).strip()
+            subprocess.run(
+                ["git", "replace", "HEAD", replacement],
+                cwd=repository,
+                check=True,
+            )
+
+            failures = validate_campaign(
+                campaign, ValidationPhase.PRECOMMIT, legacy_anchor=anchor
+            )
+            self.assertTrue(
+                any("replace ref" in failure for failure in failures), failures
             )
 
     def test_global_attribute_configuration_is_excluded_from_trusted_query(self) -> None:

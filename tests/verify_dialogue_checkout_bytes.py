@@ -24,6 +24,10 @@ def verify_checkout(root: Path, campaign_relative: str) -> list[str]:
         repo = GitRepo.discover(root)
     except ValueError as error:
         return [str(error)]
+    try:
+        repo.require_no_replace_refs()
+    except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+        return [f"unable to establish trusted Git history: {error}"]
 
     campaign = PurePosixPath(campaign_relative)
     normalized_campaign = campaign.as_posix().rstrip("/")

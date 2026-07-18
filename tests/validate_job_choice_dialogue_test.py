@@ -197,7 +197,9 @@ def _between_sections_bytes(
 @lru_cache(maxsize=None)
 def _git_blob_bytes(commit: str, path: str) -> bytes:
     return subprocess.check_output(
-        ["git", "show", f"{commit}:{path}"], cwd=ROOT
+        ["git", "show", f"{commit}:{path}"],
+        cwd=ROOT,
+        env=GitRepo.audit_environment(),
     )
 
 
@@ -390,17 +392,20 @@ def _git_evidence(campaign: Path, commit: str, path: str) -> tuple[bytes, str] |
         repository = subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=campaign,
+            env=GitRepo.audit_environment(),
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
         blob = subprocess.check_output(
             ["git", "show", f"{commit}:{path}"],
             cwd=repository,
+            env=GitRepo.audit_environment(),
             stderr=subprocess.DEVNULL,
         )
         blob_oid = subprocess.check_output(
             ["git", "rev-parse", f"{commit}:{path}"],
             cwd=repository,
+            env=GitRepo.audit_environment(),
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
@@ -415,6 +420,7 @@ def _git_relative_campaign_path(campaign: Path) -> str | None:
             subprocess.check_output(
                 ["git", "rev-parse", "--show-toplevel"],
                 cwd=campaign,
+                env=GitRepo.audit_environment(),
                 text=True,
                 stderr=subprocess.DEVNULL,
             ).strip()
@@ -1880,9 +1886,9 @@ def _nul_paths(raw: bytes) -> tuple[str, ...]:
 
 
 def _effective_attributes(
-    repo: GitRepo, relative_paths: tuple[str, ...]
+    repo: GitRepo, relative_paths: tuple[str, ...], *, cached: bool = False
 ) -> dict[str, dict[str, str]]:
-    return repo.trusted_attributes(relative_paths)
+    return repo.trusted_attributes(relative_paths, cached=cached)
 
 
 def _validate_campaign_state(
@@ -1912,8 +1918,18 @@ def _validate_campaign_state(
             None, (f"campaign path is outside Git worktree: {campaign}",)
         )
 
+    try:
+        repo.require_no_replace_refs()
+    except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+        return ValidationResult(None, (f"unable to establish trusted Git history: {error}",))
+
     expected_attribute_rule = f"{campaign_relative}/** text eol=lf"
     committed_attributes = repo.blob("HEAD", ".gitattributes")
+    try:
+        index_attributes = repo.index_blob(".gitattributes")
+    except GitCommandError as error:
+        index_attributes = None
+        failures.append(f"unable to read index root .gitattributes: {error}")
     try:
         worktree_attributes = repo.worktree_bytes(".gitattributes")
     except (OSError, ValueError):
@@ -1934,6 +1950,10 @@ def _validate_campaign_state(
         failures.append(
             "committed root .gitattributes must contain the exact scoped LF rule "
             "and match the worktree"
+        )
+    if index_attributes != committed_attributes:
+        failures.append(
+            "index root .gitattributes must exactly equal the trusted HEAD blob"
         )
 
     anchor_is_valid = False
@@ -2006,6 +2026,17 @@ def _validate_campaign_state(
         scoped_status = repo.bytes(
             "status", "--porcelain=v1", "-z", "--", campaign_relative
         )
+        staged_scoped = _nul_paths(
+            repo.bytes(
+                "diff",
+                "--cached",
+                "--name-only",
+                "--diff-filter=ACMRD",
+                "-z",
+                "--",
+                campaign_relative,
+            )
+        )
     except (GitCommandError, UnicodeDecodeError) as error:
         return ValidationResult(
             None, tuple(failures + [f"unable to inspect campaign Git state: {error}"])
@@ -2024,6 +2055,40 @@ def _validate_campaign_state(
     except (GitCommandError, UnicodeDecodeError, ValueError) as error:
         failures.append(f"unable to read trusted campaign attributes: {error}")
         attributes_by_path = None
+    try:
+        cached_attributes_by_path = _effective_attributes(
+            repo, tuple(sorted(tracked)), cached=True
+        )
+    except (GitCommandError, UnicodeDecodeError, ValueError) as error:
+        failures.append(f"unable to read trusted cached campaign attributes: {error}")
+        cached_attributes_by_path = None
+    for relative_path in sorted(tracked):
+        if (
+            cached_attributes_by_path is not None
+            and cached_attributes_by_path.get(relative_path)
+            != {"text": "set", "eol": "lf"}
+        ):
+            failures.append(
+                f"{relative_path}: cached effective attributes must be text=set,eol=lf"
+            )
+
+    for relative_path in staged_scoped:
+        try:
+            body = repo.index_blob(relative_path)
+        except GitCommandError as error:
+            failures.append(f"{relative_path}: unable to read staged index blob: {error}")
+            continue
+        if body is None:
+            failures.append(f"{relative_path}: staged campaign deletion is forbidden")
+            continue
+        if body.startswith(b"\xef\xbb\xbf"):
+            failures.append(f"{relative_path}: index UTF-8 BOM is forbidden")
+        try:
+            body.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            failures.append(f"{relative_path}: index strict UTF-8 is required")
+        if b"\r" in body:
+            failures.append(f"{relative_path}: index CR byte is forbidden")
     for relative_path in scoped_paths:
         if (
             attributes_by_path is not None

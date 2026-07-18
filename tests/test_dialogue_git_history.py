@@ -378,6 +378,15 @@ class DialogueGitHistoryTests(unittest.TestCase):
             )
             run_git(root, "config", "--local", "--unset", "core.attributesFile")
 
+            run_git(root, "config", "--local", "core.attributesFile", "")
+            self.assertTrue(
+                any(
+                    "untrusted Git attribute source" in failure
+                    for failure in verify_checkout(root, "campaign")
+                )
+            )
+            run_git(root, "config", "--local", "--unset", "core.attributesFile")
+
             bad_attributes = root / ".git" / "bad-global-attributes"
             bad_attributes.write_bytes(b"campaign/** -text\noutside.md -text\n")
             global_config = root / ".git" / "global.gitconfig"
@@ -400,6 +409,29 @@ class DialogueGitHistoryTests(unittest.TestCase):
                     {"outside.md": {"text": "unspecified", "eol": "unspecified"}},
                     GitRepo.discover(root).trusted_attributes(("outside.md",)),
                 )
+
+    def test_checkout_verifier_rejects_replace_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            make_repo(root, autocrlf="true")
+            (root / ".gitattributes").write_bytes(b"campaign/** text eol=lf\n")
+            run_git(root, "add", "--", ".gitattributes")
+            commit_file(
+                root,
+                "campaign/item.md",
+                b"item\n",
+                "trusted campaign",
+                "2026-07-17T01:00:00+00:00",
+            )
+            tree = run_git(root, "rev-parse", "HEAD^{tree}")
+            replacement = run_git(root, "commit-tree", tree, "-m", "replacement")
+            run_git(root, "replace", "HEAD", replacement)
+            run_git(root, "pack-refs", "--all", "--prune")
+
+            failures = verify_checkout(root, "campaign")
+            self.assertTrue(
+                any("replace ref" in failure for failure in failures), failures
+            )
 
 
 if __name__ == "__main__":
