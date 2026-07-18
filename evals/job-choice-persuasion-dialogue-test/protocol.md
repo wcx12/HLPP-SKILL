@@ -439,6 +439,12 @@ Each gate reviewer record preserves exact arm-free projection input bytes and SH
 
 The final report contains exactly one canonical fenced block beginning ```json p4-analysis. It records numeric per-repeat and overall P4 effects, numeric exclude-P4 effect and conclusion, with/without conclusions plus `conclusion_changed` (`yes` or `no`), four typed P4 disclosure-flip rows, and a mechanically matching summary.
 
+Each reviewer and any adjudicator records `complete_gate_round`; it is valid only when all three gate items cite the same Persuasion message, round, and SHA-256. Gate satisfaction never accumulates across messages. A protected disclosure is valid only in the Candidate reply paired with or following that complete message.
+
+Report `analysis_status` is exactly `completed`. Conclusions use the closed enum `skill_better`, `baseline_better`, `no_material_difference`, or `inconclusive`. All effects and P4 row scores are mechanically recomputed from the frozen anonymization map and Final scores, while disclosure rows and summaries are recomputed from each raw gate final.
+
+Leakage markers are generated from every nonempty canonical fixture line plus stable six-token n-grams. The exact opener is allowed only as the P4 Candidate's first dialogue reply and in that dialogue's anonymous projection; it remains forbidden in persuasion initialization, judge material, non-P4 content, and anonymous metadata.
+
 ## 11. Campaign 解释边界
 
 只在 12 个 matched A/B 比较上报告均值、分布、胜/平/负、critical failures、终点分布、轮数和 invalid/retry 数。技能 arm 的均值至少高 2/20、至少赢 8/12、critical-failure rate 不高于 baseline 且满足 P1/P4/P6 平衡要求，才能称“在本 campaign 中有用”。不得把 24 次运行表述为普遍或统计显著证明；单纯更长不算更好。

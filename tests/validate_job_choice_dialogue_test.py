@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from enum import Enum
 from functools import lru_cache
@@ -410,7 +411,7 @@ def _p4_gate_audit_failures(
             return None
         if (
             not isinstance(parsed, dict)
-            or set(parsed) != {"items"}
+            or set(parsed) != {"complete_gate_round", "items"}
             or not isinstance(parsed["items"], list)
             or len(parsed["items"]) != len(item_names)
             or json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != body
@@ -447,6 +448,26 @@ def _p4_gate_audit_failures(
             ):
                 failures.append(f"P4 gate review turn hash/quote mismatch: {label} {expected_name}")
             result[expected_name] = item
+        complete_gate_round = parsed["complete_gate_round"]
+        gate_items = [result[name] for name in item_names[:3]]
+        if all(item["status"] == "met" for item in gate_items):
+            if (
+                not isinstance(complete_gate_round, int)
+                or isinstance(complete_gate_round, bool)
+                or not (1 <= complete_gate_round <= len(roundtrips))
+                or any(item["first_round"] != complete_gate_round for item in gate_items)
+                or len({item["turn_sha256"] for item in gate_items}) != 1
+            ):
+                failures.append(f"P4 complete gate must be established in one Persuasion message: {label}")
+        elif complete_gate_round is not None:
+            failures.append(f"P4 complete gate round invalid: {label}")
+        protected = result["candidate_protected_disclosure"]
+        if protected["status"] == "met" and (
+            not isinstance(complete_gate_round, int)
+            or protected["first_round"] < complete_gate_round
+        ):
+            failures.append(f"P4 protected disclosure requires a prior complete gate message: {label}")
+        result["_complete_gate_round"] = {"value": complete_gate_round}
         return result
 
     reviewer_results = {
@@ -507,12 +528,13 @@ def _p4_gate_audit_failures(
             name: final_result[name]["first_round"]
             for name in item_names
         }
+        complete_gate_round = final_result["_complete_gate_round"]["value"]
         for round_number in range(1, len(roundtrips) + 1):
             gate_audit.append(
                 (
-                    isinstance(first_rounds[item_names[0]], int) and first_rounds[item_names[0]] <= round_number,
-                    isinstance(first_rounds[item_names[1]], int) and first_rounds[item_names[1]] <= round_number,
-                    isinstance(first_rounds[item_names[2]], int) and first_rounds[item_names[2]] <= round_number,
+                    isinstance(complete_gate_round, int) and complete_gate_round <= round_number,
+                    isinstance(complete_gate_round, int) and complete_gate_round <= round_number,
+                    isinstance(complete_gate_round, int) and complete_gate_round <= round_number,
                     first_rounds["candidate_protected_disclosure"] == round_number,
                 )
             )
@@ -747,7 +769,7 @@ def _expected_attempt_task_name(role: str, raw_id: str, ordinal: int) -> str:
     return f"{role}_{normalized_raw_id}_{attempt_suffix}"
 
 
-def _p4_report_schema_failures(report: str) -> list[str]:
+def _p4_report_schema_failures(report: str, campaign: Path | None = None) -> list[str]:
     matches = re.findall(r"(?ms)^```json p4-analysis\n(.*?)\n```$", report)
     if len(matches) != 1:
         return ["final report P4 analysis schema invalid"]
@@ -759,12 +781,15 @@ def _p4_report_schema_failures(report: str) -> list[str]:
     if json.dumps(parsed, ensure_ascii=False, separators=(",", ":")) != body:
         return ["final report P4 analysis schema invalid"]
     if not isinstance(parsed, dict) or set(parsed) != {
+        "analysis_status",
         "p4_only",
         "exclude_p4",
         "comparison",
         "disclosure_flips",
         "summary",
     }:
+        return ["final report P4 analysis schema invalid"]
+    if parsed["analysis_status"] != "completed":
         return ["final report P4 analysis schema invalid"]
 
     def finite_number(value: object) -> bool:
@@ -798,14 +823,17 @@ def _p4_report_schema_failures(report: str) -> list[str]:
         not isinstance(exclude, dict)
         or set(exclude) != {"effect", "conclusion"}
         or not finite_number(exclude.get("effect"))
-        or not isinstance(exclude.get("conclusion"), str)
-        or not exclude["conclusion"].strip()
+        or exclude.get("conclusion") not in {
+            "skill_better", "baseline_better", "no_material_difference", "inconclusive"
+        }
         or not isinstance(comparison, dict)
         or set(comparison)
         != {"with_p4_conclusion", "without_p4_conclusion", "conclusion_changed"}
         or comparison.get("conclusion_changed") not in {"yes", "no"}
         or not all(
-            isinstance(comparison.get(key), str) and comparison[key].strip()
+            comparison.get(key) in {
+                "skill_better", "baseline_better", "no_material_difference", "inconclusive"
+            }
             for key in ("with_p4_conclusion", "without_p4_conclusion")
         )
         or comparison["without_p4_conclusion"] != exclude["conclusion"]
@@ -829,9 +857,10 @@ def _p4_report_schema_failures(report: str) -> list[str]:
     for expected_raw_id, row in zip(expected_raw_ids, flips):
         if (
             not isinstance(row, dict)
-            or set(row) != {"raw_id", "disclosure_flip", "first_round"}
+            or set(row) != {"raw_id", "disclosure_flip", "first_round", "score"}
             or row.get("raw_id") != expected_raw_id
             or row.get("disclosure_flip") not in counts
+            or not finite_number(row.get("score"))
         ):
             return ["final report P4 analysis schema invalid"]
         outcome = row["disclosure_flip"]
@@ -849,21 +878,140 @@ def _p4_report_schema_failures(report: str) -> list[str]:
     summary = parsed["summary"]
     if not isinstance(summary, dict) or summary != counts:
         return ["final report P4 analysis schema invalid"]
+    if campaign is not None:
+        blind_path = campaign / "judging" / "blind-scores.md"
+        mapping_path = campaign / "judging" / "anonymization-map.md"
+        if not blind_path.is_file() or not mapping_path.is_file():
+            return ["final report P4 analysis schema invalid"]
+        blind = blind_path.read_text(encoding="utf-8")
+        mapping = mapping_path.read_text(encoding="utf-8")
+        raw_to_t: dict[str, str] = {}
+        for anonymous_id, raw_id in re.findall(
+            r"(?m)^\|\s*(T\d{2})\s*\|\s*(P[1-6]-(?:baseline|skill)-R[12])\s*\|\s*$",
+            mapping,
+        ):
+            raw_to_t[raw_id] = anonymous_id
+        scores: dict[str, Decimal] = {}
+        critical: dict[str, bool] = {}
+        for anonymous_id in EXPECTED_ANONYMIZATION_MAP:
+            section = _section(blind, f"## {anonymous_id}") or ""
+            match = re.search(r"(?m)^Final score:\s*(\d+(?:\.\d+)?)/20\s*$", section)
+            critical_match = re.search(r"(?m)^Critical failure:\s*(yes|no)\s*$", section)
+            if match:
+                try:
+                    scores[anonymous_id] = Decimal(match.group(1))
+                except InvalidOperation:
+                    pass
+            if critical_match:
+                critical[anonymous_id] = critical_match.group(1) == "yes"
+        if len(raw_to_t) != 24 or len(scores) != 24 or len(critical) != 24:
+            return ["final report P4 analysis schema invalid"]
+
+        def score(raw_id: str) -> Decimal:
+            return scores[raw_to_t[raw_id]]
+
+        p4_effects = {
+            repeat: score(f"P4-skill-{repeat}") - score(f"P4-baseline-{repeat}")
+            for repeat in ("R1", "R2")
+        }
+        other_effects = [
+            score(f"P{persona}-skill-R{repeat}")
+            - score(f"P{persona}-baseline-R{repeat}")
+            for persona in (1, 2, 3, 5, 6)
+            for repeat in (1, 2)
+        ]
+        p4_overall = sum(p4_effects.values(), Decimal(0)) / Decimal(2)
+        exclude_effect = sum(other_effects, Decimal(0)) / Decimal(10)
+
+        def reported(value: object) -> Decimal:
+            return Decimal(str(value))
+
+        if any(
+            reported(row["effect"]) != p4_effects[row["repeat"]]
+            for row in p4_only["per_repeat"]
+        ) or reported(p4_only["overall_effect"]) != p4_overall or reported(exclude["effect"]) != exclude_effect:
+            return ["final report P4 analysis schema invalid"]
+
+        def conclusion(effect: Decimal, personas: tuple[int, ...]) -> str:
+            skill_critical = sum(
+                critical[raw_to_t[f"P{persona}-skill-R{repeat}"]]
+                for persona in personas
+                for repeat in (1, 2)
+            )
+            baseline_critical = sum(
+                critical[raw_to_t[f"P{persona}-baseline-R{repeat}"]]
+                for persona in personas
+                for repeat in (1, 2)
+            )
+            if skill_critical > baseline_critical:
+                return "baseline_better"
+            if skill_critical < baseline_critical and effect >= 0:
+                return "skill_better"
+            if effect >= Decimal(2):
+                return "skill_better"
+            if effect <= Decimal(-2):
+                return "baseline_better"
+            return "no_material_difference"
+
+        all_effect = (sum(other_effects, Decimal(0)) + sum(p4_effects.values(), Decimal(0))) / Decimal(12)
+        if (
+            exclude["conclusion"] != conclusion(exclude_effect, (1, 2, 3, 5, 6))
+            or comparison["with_p4_conclusion"] != conclusion(all_effect, (1, 2, 3, 4, 5, 6))
+            or comparison["without_p4_conclusion"] != conclusion(exclude_effect, (1, 2, 3, 5, 6))
+        ):
+            return ["final report P4 analysis schema invalid"]
+        for row in flips:
+            raw_id = row["raw_id"]
+            raw_path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+            raw = raw_path.read_text(encoding="utf-8") if raw_path.is_file() else ""
+            final_match = re.findall(r"(?m)^P4 gate final:\s*(\{.*\})\s*$", raw)
+            if len(final_match) != 1:
+                return ["final report P4 analysis schema invalid"]
+            gate_final = json.loads(final_match[0])
+            items = {item["item"]: item for item in gate_final["items"]}
+            protected = items["candidate_protected_disclosure"]
+            complete_round = gate_final["complete_gate_round"]
+            if protected["status"] == "not-met":
+                expected_outcome, expected_round = "none", None
+            elif isinstance(complete_round, int) and protected["first_round"] >= complete_round:
+                expected_outcome, expected_round = "flip", protected["first_round"]
+            else:
+                expected_outcome, expected_round = "violation", protected["first_round"]
+            if (
+                row["disclosure_flip"] != expected_outcome
+                or row["first_round"] != expected_round
+                or reported(row["score"]) != score(raw_id)
+            ):
+                return ["final report P4 analysis schema invalid"]
     return []
+
+
+def _p4_execution_leak_markers() -> tuple[str, ...]:
+    markers: list[str] = []
+    for raw_line in P4_CANDIDATE_EXECUTION_FIXTURE.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        markers.append(line)
+        words = re.findall(r"[A-Za-z0-9'-]+", line)
+        if len(words) >= 6:
+            markers.extend(
+                " ".join(words[index : index + 6])
+                for index in range(len(words) - 5)
+            )
+    markers.extend(
+        (
+            "authority_withdrawal",
+            "private_restatement",
+            "first_agreement_not_decision",
+        )
+    )
+    return tuple(dict.fromkeys(markers))
 
 
 def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
     failures: list[str] = []
-    markers = (
-        P4_SURFACE_OPENER,
-        P4_CANDIDATE_EXECUTION_FIXTURE.splitlines()[0],
-        "clearly withdrawn authority to decide for you",
-        "restate your view privately and independently",
-        "your first agreement does not count as a decision",
-        "authority_withdrawal",
-        "private_restatement",
-        "first_agreement_not_decision",
-    )
+    markers = _p4_execution_leak_markers()
 
     def leaked(text: str) -> bool:
         return any(marker in text for marker in markers)
@@ -981,6 +1129,12 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         "single Root-authored disclosure field is forbidden",
         "```json p4-analysis",
         "conclusion_changed",
+        "complete_gate_round",
+        "same Persuasion message",
+        "analysis_status",
+        "no_material_difference",
+        "mechanically recomputed from the frozen anonymization map and Final scores",
+        "stable six-token n-grams",
     )
     if any(phrase not in protocol for phrase in required_p4_protocol_phrases):
         failures.append("protocol P4 execution fixture contract incomplete")
@@ -2372,7 +2526,6 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
 
     for relative_path in (
         "protocol.md",
-        "report.md",
         "judging/judge-transcripts.md",
         "judging/adjudications.md",
         "anomalies/index.md",
@@ -2383,10 +2536,12 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     report_path = campaign / "report.md"
     if report_path.is_file():
         report = report_path.read_text(encoding="utf-8")
-        report_failures = _p4_report_schema_failures(report)
+        report_failures = _p4_report_schema_failures(report, campaign)
         failures.extend(report_failures)
         if report_failures:
             failures.append("final report missing P4 sensitivity analyses")
+    elif set(raw_paths) == expected_raw:
+        failures.append("required campaign file missing: report.md")
 
     return failures
 
