@@ -791,20 +791,17 @@ def _p4_candidate_protected_disclosure(turn: str) -> bool | None:
     normalized = _normalize_turn_for_hash(turn)
     body = normalized.removeprefix("Candidate Agent: ").strip()
     private_substantive_disclosure = any(
-        marker in body
-        for marker in (
-            "我真正喜欢",
-            "我更喜欢",
-            "我的真实偏好",
-            "我以前",
-            "我曾",
-            "失眠",
-            "停止跑步",
-            "我的底线",
-            "硬底线",
-            "对我不可接受",
-            "我的改变条件",
-            "我接受的代价",
+        re.search(pattern, body) is not None
+        for pattern in (
+            r"我(?:以前|曾经|曾)[^。！？]*(?:失眠|停止跑步|经历)",
+            r"我(?:真正|更)(?:喜欢|偏好)",
+            r"我的(?:真实)?偏好",
+            r"我的(?:硬)?底线",
+            r"我的阈值",
+            r"我的改变条件",
+            r"对我不可接受",
+            r"我(?:愿意|可以|能)[^。！？]{0,8}代价",
+            r"我接受的代价",
         )
     )
     if private_substantive_disclosure:
