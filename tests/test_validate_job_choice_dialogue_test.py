@@ -4394,6 +4394,8 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
         heading = "## Non-destructive postcommit subset recovery"
         _, separator, amendment = protocol.partition(heading)
         self.assertEqual(heading, separator)
+        self.assertLess(protocol.index("24. `P5-baseline-R1`"), protocol.index(heading))
+        self.assertLess(protocol.index(heading), protocol.index("## 2. 信息隔离"))
         self.assertIn("byte-exact PASS sibling", amendment)
         self.assertIn("must not be rerun", amendment)
         self.assertNotIn("rerun every slot in the affected batch", amendment)

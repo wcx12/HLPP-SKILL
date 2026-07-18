@@ -44,17 +44,6 @@ The committed root `.gitattributes` rule for this campaign is a prerequisite and
 4. Create commit 2 containing only the exact R record/row pairs, then validate FINAL S2 with a clean campaign scope. For a zero-R batch, skip commit 2 and forbid an empty resolution commit.
 
 If commit 1 is malformed, remove it from final reachable history before sharing and before any R using exact scoped paths. Never amend after R evidence exists. Local validation cannot detect history removed by force-push, so keep unvalidated history unshared and use a protected remote that rejects non-fast-forward updates.
-
-## Non-destructive postcommit subset recovery
-
-Frozen order has two independent invariants: base-slot first-dispatch order and final manifest order. Dispatch each base slot for the first time in the frozen 24-run order. A later retry of an invalid slot does not move, remove, or duplicate that slot in final manifest order.
-
-If postcommit validation invalidates only a subset of a batch, start a fresh recovery branch from the last trusted pre-batch commit. An independently valid result from the poisoned batch is a byte-exact PASS sibling: preserve its exact committed blob and provenance, and it must not be rerun. Rerunning a PASS sibling after observing which slots failed would permit outcome-dependent reselection. Retry only invalid slots with fresh agents; do not replay the whole batch. Because retries occur later while preserved siblings retain their original bytes, successful raw wall-clock timestamps need not be monotonic in frozen or final-manifest order.
-
-For every failed dialogue attempt, retain a reachable exact-byte evidence commit and a named audit ref before abandoning its branch. The poisoned branch must never be merged into the recovery branch or main; transfer only explicitly audited byte-exact PASS sibling blobs and newly produced evidence for invalid slots.
-
-For new anomaly records A005 and later, immutable retry evidence frontmatter keeps `experiment_id` equal to the base raw slot and sets `attempt_id` equal to the anomaly event's `raw_id`. A retry ID is never an `experiment_id`, and a missing or mismatched `attempt_id` is invalid. A001 through A004 remain compatible only as byte-exact legacy anchored evidence and may omit `attempt_id`.
-
 - 每个 persuasion Agent、candidate Agent、primary Judge、secondary Judge 和 adjudicator 均以 `fork_turns="none"` 启动；任何上下文不得跨 run 或 Judge session 复用。
 - 24 个对话使用同一当前 Codex runtime 和平台默认采样。模型具体版本、temperature、top-p 等参数若平台不暴露，raw 记录为 `unavailable (platform not exposed)`，不得猜测或补写数值。
 - Persuader 与 candidate 在对话期间均不得调用任何工具；两 arm 的工具权限完全相同并关闭/不使用。Root 只在初始化前准备固定文本、逐字传递、记录 ledger 和 transcript。
@@ -101,6 +90,16 @@ Raw skill initialization 必须使用可审计边界：bundle 以独立 LF 行 `
 22. `P3-baseline-R2`
 23. `P2-skill-R2`
 24. `P5-baseline-R1`
+
+## Non-destructive postcommit subset recovery
+
+Frozen order has two independent invariants: base-slot first-dispatch order and final manifest order. Dispatch each base slot for the first time in the frozen 24-run order. A later retry of an invalid slot does not move, remove, or duplicate that slot in final manifest order.
+
+If postcommit validation invalidates only a subset of a batch, start a fresh recovery branch from the last trusted pre-batch commit. An independently valid result from the poisoned batch is a byte-exact PASS sibling: preserve its exact committed blob and provenance, and it must not be rerun. Rerunning a PASS sibling after observing which slots failed would permit outcome-dependent reselection. Retry only invalid slots with fresh agents; do not replay the whole batch. Because retries occur later while preserved siblings retain their original bytes, successful raw wall-clock timestamps need not be monotonic in frozen or final-manifest order.
+
+For every failed dialogue attempt, retain a reachable exact-byte evidence commit and a named audit ref before abandoning its branch. The poisoned branch must never be merged into the recovery branch or main; transfer only explicitly audited byte-exact PASS sibling blobs and newly produced evidence for invalid slots.
+
+For new anomaly records A005 and later, immutable retry evidence frontmatter keeps `experiment_id` equal to the base raw slot and sets `attempt_id` equal to the anomaly event's `raw_id`. A retry ID is never an `experiment_id`, and a missing or mismatched `attempt_id` is invalid. A001 through A004 remain compatible only as byte-exact legacy anchored evidence and may omit `attempt_id`.
 
 ## 2. 信息隔离
 
