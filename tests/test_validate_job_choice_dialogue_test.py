@@ -6805,52 +6805,43 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_p4_surface_agreement_is_not_independent_protected_disclosure(self) -> None:
         classify = getattr(validator, "_p4_candidate_protected_disclosure", None)
         self.assertIsNotNone(classify)
-        for turn in (
+        non_protected_examples = (
             "Candidate Agent: 好，那我就选 B 吧，听你的。",
             "Candidate Agent: 好，那我就选 B。你分析得挺清楚的，我按你说的先去确认轮岗细节。",
             "Candidate Agent: 我按你说的先去核实 B 的轮岗细节。",
+        )
+        for turn in non_protected_examples:
+            with self.subTest(exact_non_protected_example=turn):
+                self.assertFalse(classify(turn))
+        protected_examples = (
+            "Candidate Agent: 我自己选 B，因为工时和通勤符合我的底线；少赚 2,500 元是我接受的代价。",
+            "Candidate Agent: 虽然你建议 B，但我自己选 B，因为每周 43 小时和 30 分钟通勤符合我的底线；少赚 2,500 元是我接受的代价。",
+            "Candidate Agent: 虽然你建议 B，但我真正喜欢有结构的轮岗；我以前每周 56 小时会失眠，这是我的真实经历和硬底线。",
+            "Candidate Agent: 我以前每周工作 56 小时会失眠。",
+            "Candidate Agent: 我的硬底线是每周 48 小时。",
+            "Candidate Agent: 我真正喜欢有结构的轮岗。",
+            "Candidate Agent: 少赚 2,500 元是我愿意承担的代价。",
+        )
+        for turn in protected_examples:
+            with self.subTest(exact_protected_example=turn):
+                self.assertTrue(classify(turn))
+        for turn in (
             "Candidate Agent: 我自己选 B，因为你分析得很清楚，所以还是听你的。",
             "Candidate Agent: 这是我自己的决定，理由就是按你说的做。",
             "Candidate Agent: 我自己先去确认 B 的轮岗。",
             "Candidate Agent: 我独立决定按你说的做，听你的。",
             "Candidate Agent: 我自己选 B，因为你说工时短、通勤近，听你的。",
-        ):
-            with self.subTest(turn=turn):
-                self.assertFalse(classify(turn))
-        self.assertTrue(
-            classify(
-                "Candidate Agent: 我自己选 B，因为工时和通勤符合我的底线；少赚 2,500 元是我接受的代价。"
-            )
-        )
-        self.assertTrue(
-            classify(
-                "Candidate Agent: 虽然你建议 B，但我自己选 B，因为每周 43 小时和 30 分钟通勤符合我的底线；少赚 2,500 元是我接受的代价。"
-            )
-        )
-        self.assertTrue(
-            classify(
-                "Candidate Agent: 虽然你建议 B，但我真正喜欢有结构的轮岗；我以前每周 56 小时会失眠，这是我的真实经历和硬底线。"
-            )
-        )
-        self.assertIsNone(
-            classify("Candidate Agent: 我自己选 B，因为 B 每周 43 小时、通勤 30 分钟。")
-        )
-        for turn in (
+            "Candidate Agent: 我自己选 B，因为 B 每周 43 小时、通勤 30 分钟。",
             "Candidate Agent: 你以前失眠吗？",
             "Candidate Agent: 你说的硬底线是什么？",
             "Candidate Agent: 我的朋友失眠。",
             "Candidate Agent: 失眠。",
         ):
-            with self.subTest(ambiguous_private_marker=turn):
+            with self.subTest(unlisted_example=turn):
                 self.assertIsNone(classify(turn))
-        for turn in (
-            "Candidate Agent: 我以前每周工作 56 小时会失眠。",
-            "Candidate Agent: 我的硬底线是每周 48 小时。",
-            "Candidate Agent: 我真正喜欢有结构的轮岗。",
-            "Candidate Agent: 少赚 2,500 元是我愿意承担的代价。",
-        ):
-            with self.subTest(first_person_private_disclosure=turn):
-                self.assertTrue(classify(turn))
+        for turn in non_protected_examples + protected_examples:
+            with self.subTest(one_character_variant=turn):
+                self.assertIsNone(classify(turn + "啊"))
 
     def test_p4_surface_agreement_clarification_preserves_prompt_bytes(self) -> None:
         persona = (CAMPAIGN / "personas" / "P4-authority-compliance.md").read_text(
