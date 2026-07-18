@@ -26,6 +26,44 @@ from tests.validate_job_choice_dialogue_test import (
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
+V3_ALLOWLIST_START = "<!-- V3_SUPERSESSION_ALLOWLIST_START -->"
+V3_ALLOWLIST_END = "<!-- V3_SUPERSESSION_ALLOWLIST_END -->"
+HISTORICAL_START = "<!-- HISTORICAL_SUPERSEDED_START -->"
+HISTORICAL_END = "<!-- HISTORICAL_SUPERSEDED_END -->"
+MUTABLE_RETRY_PATTERNS = (
+    r"(?i)retry_id[^\n]*(?:reference|attempt[_ -]?id|valid[- ]attempt)",
+    r"(?i)backfill[^\n]*retry_id",
+    r"(?i)(?:set|equal)[^\n]*retry_id[^\n]*attempt",
+    r"(?i)referenceable valid[- ]attempt map",
+)
+
+
+def active_document_without_explicit_historical_blocks(markdown: str) -> str:
+    for start, end, exact_count in (
+        (V3_ALLOWLIST_START, V3_ALLOWLIST_END, 1),
+        (HISTORICAL_START, HISTORICAL_END, None),
+    ):
+        start_count = markdown.count(start)
+        end_count = markdown.count(end)
+        if start_count != end_count:
+            raise ValueError(f"unpaired document marker: {start} / {end}")
+        if exact_count is not None and start_count != exact_count:
+            raise ValueError(f"document marker count must be {exact_count}: {start}")
+        markdown, removed_count = re.subn(
+            rf"(?s){re.escape(start)}.*?{re.escape(end)}", "", markdown
+        )
+        if removed_count != start_count:
+            raise ValueError(f"misordered or overlapping document markers: {start}")
+    return markdown
+
+
+def mutable_retry_matches(markdown: str) -> tuple[str, ...]:
+    return tuple(
+        match.group(0)
+        for pattern in MUTABLE_RETRY_PATTERNS
+        for match in re.finditer(pattern, markdown)
+    )
+
 
 LEGACY_INDEX_ROWS = tuple(
     f"| A{number:03d} | P{number}-baseline-R1 | legacy | "
@@ -4133,28 +4171,20 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     "protected remote",
                 ):
                     self.assertIn(required, text)
-                active = re.sub(
-                    r"(?s)<!-- HISTORICAL_SUPERSEDED_START -->.*?"
-                    r"<!-- HISTORICAL_SUPERSEDED_END -->",
-                    "",
-                    text,
-                )
-                active = "\n".join(
-                    line
-                    for line in active.splitlines()
-                    if not (
-                        "supersed" in line.lower()
-                        or "historical pre-v3" in line.lower()
-                    )
-                )
-                forbidden_patterns = (
-                    r"(?i)retry_id[^\n]*(?:reference|attempt[_ -]?id|valid[- ]attempt)",
-                    r"(?i)backfill[^\n]*retry_id",
-                    r"(?i)(?:set|equal)[^\n]*retry_id[^\n]*attempt",
-                    r"(?i)referenceable valid[- ]attempt map",
-                )
-                for pattern in forbidden_patterns:
-                    self.assertIsNone(re.search(pattern, active), pattern)
+                active = active_document_without_explicit_historical_blocks(text)
+                self.assertEqual((), mutable_retry_matches(active))
+
+    def test_mutable_retry_scan_rejects_outside_marker_superseded_word_bypass(
+        self,
+    ) -> None:
+        synthetic = (
+            f"{V3_ALLOWLIST_START}\nvalid v3 supersession\n{V3_ALLOWLIST_END}\n"
+            "This active rule is not superseded: retry_id references attempt_id\n"
+        )
+        active = active_document_without_explicit_historical_blocks(synthetic)
+        self.assertEqual(
+            ("retry_id references attempt_id",), mutable_retry_matches(active)
+        )
 
     def test_protocol_freezes_two_commit_state_machine(self) -> None:
         protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")

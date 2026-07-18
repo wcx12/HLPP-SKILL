@@ -1,12 +1,16 @@
 # Job-Choice Persuasion Resolution Events Architecture Amendment
 
+<!-- V3_SUPERSESSION_ALLOWLIST_START -->
 ## Architecture v3 supersession
 
 The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
+<!-- V3_SUPERSESSION_ALLOWLIST_END -->
 
 ## Status and scope
 
+<!-- HISTORICAL_SUPERSEDED_START -->
 This Architecture v2 amendment supersedes the original attempt-identity design only where that design used mutable anomaly `retry_id` values as resolution references. Fixed 24 raw slots, valid-raw `attempt_id`, agent-task ordinal rules, immutable historical evidence, and planned retry fields remain unchanged. This amendment does not create or rerun dialogues.
+<!-- HISTORICAL_SUPERSEDED_END -->
 
 ## Alternatives considered
 
