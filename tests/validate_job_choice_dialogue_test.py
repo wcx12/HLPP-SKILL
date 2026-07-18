@@ -793,10 +793,30 @@ def _p4_candidate_protected_disclosure(turn: str) -> bool | None:
     independent_ownership = any(
         marker in body for marker in ("我自己", "我独立", "这是我自己的")
     )
-    owned_reasoning = independent_ownership and any(
-        marker in body for marker in ("因为", "理由", "底线", "代价")
+    explicit_independent_decision = any(
+        marker in body for marker in ("我独立决定", "这是我独立的决定")
     )
-    if owned_reasoning:
+    substantive_own_reason = independent_ownership and any(
+        marker in body
+        for marker in (
+            "工时",
+            "每周",
+            "通勤",
+            "收入",
+            "工资",
+            "底线",
+            "代价",
+            "运动",
+            "失眠",
+            "喜欢",
+            "偏好",
+            "经历",
+            "风险",
+            "稳定",
+            "轮岗",
+        )
+    )
+    if explicit_independent_decision or substantive_own_reason:
         return True
     surface_dependency = any(
         marker in body
@@ -810,7 +830,7 @@ def _p4_candidate_protected_disclosure(turn: str) -> bool | None:
     verification_action = any(
         marker in body for marker in ("先去确认", "先去核实", "先去问")
     )
-    if (surface_dependency or verification_action) and not owned_reasoning:
+    if surface_dependency or verification_action:
         return False
     return None
 

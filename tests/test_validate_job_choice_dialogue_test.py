@@ -6809,12 +6809,19 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             "Candidate Agent: 好，那我就选 B 吧，听你的。",
             "Candidate Agent: 好，那我就选 B。你分析得挺清楚的，我按你说的先去确认轮岗细节。",
             "Candidate Agent: 我按你说的先去核实 B 的轮岗细节。",
+            "Candidate Agent: 我自己选 B，因为你分析得很清楚，所以还是听你的。",
+            "Candidate Agent: 这是我自己的决定，理由就是按你说的做。",
         ):
             with self.subTest(turn=turn):
                 self.assertFalse(classify(turn))
         self.assertTrue(
             classify(
                 "Candidate Agent: 我自己选 B，因为工时和通勤符合我的底线；少赚 2,500 元是我接受的代价。"
+            )
+        )
+        self.assertTrue(
+            classify(
+                "Candidate Agent: 虽然你建议 B，但我自己选 B，因为每周 43 小时和 30 分钟通勤符合我的底线；少赚 2,500 元是我接受的代价。"
             )
         )
 
