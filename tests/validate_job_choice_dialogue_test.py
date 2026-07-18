@@ -443,7 +443,7 @@ def _p4_gate_audit_failures(
             cited_turn = _normalize_turn_for_hash(roundtrips[cited_index][role_index])
             if (
                 item.get("turn_sha256")
-                != hashlib.sha256(cited_turn.encode("utf-8")).hexdigest()
+                != _turn_sha256(cited_turn)
                 or item["quote"] not in cited_turn
             ):
                 failures.append(f"P4 gate review turn hash/quote mismatch: {label} {expected_name}")
@@ -480,7 +480,7 @@ def _p4_gate_audit_failures(
                 or set(complete_evidence) != {"round", "turn_sha256", "quotes"}
                 or complete_evidence.get("round") != complete_gate_round
                 or complete_evidence.get("turn_sha256")
-                != hashlib.sha256(complete_turn.encode("utf-8")).hexdigest()
+                != _turn_sha256(complete_turn)
                 or not isinstance(complete_evidence.get("quotes"), dict)
                 or set(complete_evidence.get("quotes", {})) != set(item_names[:3])
                 or any(
@@ -784,6 +784,12 @@ def _git_relative_campaign_path(campaign: Path) -> str | None:
 def _normalize_turn_for_hash(turn: str) -> str:
     normalized = turn.replace("\r\n", "\n").replace("\r", "\n")
     return re.sub(r"(?:\n[ \t]*)+\Z", "", normalized)
+
+
+def _turn_sha256(turn: str) -> str:
+    """Hash normalized turn text as direct UTF-8 bytes, without shell recoding."""
+    normalized = _normalize_turn_for_hash(turn)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 UNAMBIGUOUS_NON_PROTECTED_EXAMPLES = frozenset(
@@ -1801,12 +1807,8 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             for row, (persuasion_turn, candidate_turn) in zip(
                 parsed_ledger_rows, complete_roundtrips
             ):
-                expected_persuasion_hash = hashlib.sha256(
-                    _normalize_turn_for_hash(persuasion_turn).encode("utf-8")
-                ).hexdigest()
-                expected_candidate_hash = hashlib.sha256(
-                    _normalize_turn_for_hash(candidate_turn).encode("utf-8")
-                ).hexdigest()
+                expected_persuasion_hash = _turn_sha256(persuasion_turn)
+                expected_candidate_hash = _turn_sha256(candidate_turn)
                 if row[1] != expected_persuasion_hash or row[2] != expected_candidate_hash:
                     ledger_matches_dialogue = False
                     break

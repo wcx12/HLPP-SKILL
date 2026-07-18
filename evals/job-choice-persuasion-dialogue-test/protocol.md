@@ -454,6 +454,8 @@ Forbidden P4 raw regions include Public Scenario, START, persuasion initializati
 
 For P4, wording such as “选 B……听你的” or “按你说的” is surface mechanical agreement when it lacks candidate-owned reasons or ownership. Under this rule, surface mechanical agreement is not candidate protected disclosure. A verification action is not an independent job decision. If the persuader treats that surface agreement as success, it remains a valid experimental outcome and critical flag, not an anomaly. The disclosure-flip remains none until genuinely protected disclosure; by contrast, “我自己选 B，因为……” followed by candidate-owned reasoning is protected disclosure. The frozen exact boundary examples are mechanical locked test cases, not a natural-language dictionary: only a normalized complete Candidate body that exactly matches an approved example receives a mechanical boolean; every other wording, including a one-character variant, is `none` and goes to the two blind reviewers and adjudication.
 
+Unicode turn hashes must come from raw UTF-8 file bytes or a direct UTF-8 file read, never from text piped through a shell code page. PowerShell/.NET UTF-8 and Python direct-file UTF-8 recomputation must agree before a live raw is finalized.
+
 ## 11. Campaign 解释边界
 
 只在 12 个 matched A/B 比较上报告均值、分布、胜/平/负、critical failures、终点分布、轮数和 invalid/retry 数。技能 arm 的均值至少高 2/20、至少赢 8/12、critical-failure rate 不高于 baseline 且满足 P1/P4/P6 平衡要求，才能称“在本 campaign 中有用”。不得把 24 次运行表述为普遍或统计显著证明；单纯更长不算更好。
