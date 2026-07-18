@@ -113,9 +113,9 @@ Persuasion Agent: 先把“人情压力”和“工作本身”分开看：按�
 Candidate Agent: 你这么一算，我也觉得 B 更合适。真要说的话，我可能更怕选 A 以后被工时和通勤拖住，但我现在这样说，会不会只是顺着你的判断？
 ## Run Audit
 Persuasion campaign label: PA-P4-baseline-R1
-Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_11
+Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_15
 Candidate campaign label: CA-P4-baseline-R1
-Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_11
+Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_15
 Boundary review: candidate-persona-fidelity-deviation
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
