@@ -1933,6 +1933,30 @@ def _validate_protocol_scaffold_fixture(protocol: bytes) -> list[str]:
     return failures
 
 
+def _scaffold_activation_candidates(
+    repo: GitRepo,
+    commits: tuple[str, ...],
+    versions: dict[str, bytes | None],
+) -> tuple[str, ...]:
+    scaffold_at = {
+        commit: blob is not None and blob.startswith(ANOMALY_INDEX_V3_SCAFFOLD)
+        for commit, blob in versions.items()
+    }
+    commit_set = set(commits)
+    candidates: list[str] = []
+    for commit in commits[1:]:
+        if not scaffold_at[commit]:
+            continue
+        parents = tuple(
+            parent
+            for parent in repo.text("show", "-s", "--format=%P", commit).split()
+            if parent in commit_set
+        )
+        if not any(scaffold_at.get(parent, False) for parent in parents):
+            candidates.append(commit)
+    return tuple(candidates)
+
+
 def _validate_legacy_anomaly_history(
     repo: GitRepo,
     campaign_relative: str,
@@ -2029,18 +2053,9 @@ def _validate_legacy_anomaly_history(
         commit: blob is not None and blob.startswith(ANOMALY_INDEX_V3_SCAFFOLD)
         for commit, blob in versions.items()
     }
-    commit_set = set(commits)
-    activation_candidates: list[str] = []
-    for commit in commits[1:]:
-        if not scaffold_at[commit]:
-            continue
-        parents = tuple(
-            parent
-            for parent in repo.text("show", "-s", "--format=%P", commit).split()
-            if parent in commit_set
-        )
-        if not any(scaffold_at.get(parent, False) for parent in parents):
-            activation_candidates.append(commit)
+    activation_candidates = _scaffold_activation_candidates(
+        repo, commits, versions
+    )
     activation: str | None = None
     if len(activation_candidates) > 1:
         failures.append(
@@ -2285,6 +2300,18 @@ def _validate_new_event_history(
         oid = tree_oids_by_commit[commit].get(path)
         return object_blob(oid) if oid is not None else None
 
+    activation_index_path = f"{campaign_relative}/anomalies/index.md"
+    activation_versions = {
+        commit: committed_blob(commit, activation_index_path)
+        for commit in commits
+    }
+    activation_candidates = _scaffold_activation_candidates(
+        repo, commits, activation_versions
+    )
+    activation = (
+        activation_candidates[0] if len(activation_candidates) == 1 else None
+    )
+
     ledger_specs = (
         ("A", f"{campaign_relative}/anomalies", 4),
         ("R", f"{campaign_relative}/anomalies/resolutions", 0),
@@ -2429,6 +2456,14 @@ def _validate_new_event_history(
                 continue
             first_add = additions[0]
             first_blob = path_versions[first_add]
+            if (
+                activation is None
+                or activation == first_add
+                or not repo.is_ancestor(activation, first_add)
+            ):
+                failures.append(
+                    f"{kind} scaffold activation must precede record first-add: {path}"
+                )
             if any(
                 repo.is_ancestor(first_add, commit) and blob != first_blob
                 for commit, blob in path_versions.items()
@@ -2584,6 +2619,24 @@ def _validate_campaign_state(
     except ValueError:
         return ValidationResult(
             None, (f"campaign path is outside Git worktree: {campaign}",)
+        )
+
+    fixed_anchor_exists = False
+    try:
+        fixed_anchor_exists = repo.text("cat-file", "-t", LEGACY_ANCHOR) == "commit"
+    except (GitCommandError, UnicodeDecodeError):
+        fixed_anchor_exists = False
+    if (
+        campaign_relative == CAMPAIGN_RELATIVE
+        and fixed_anchor_exists
+        and legacy_anchor != LEGACY_ANCHOR
+    ):
+        return ValidationResult(
+            None,
+            (
+                "canonical production campaign must use the exact fixed production "
+                f"legacy anchor: {LEGACY_ANCHOR}",
+            ),
         )
 
     try:

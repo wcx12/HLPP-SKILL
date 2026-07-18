@@ -17,6 +17,7 @@ from tests.dialogue_git_history import GitRepo
 from tests.validate_job_choice_dialogue_test import (
     CAMPAIGN,
     CampaignState,
+    LEGACY_ANCHOR,
     ValidationPhase,
     _validate_campaign_state,
     validate_campaign,
@@ -4155,6 +4156,133 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         ),
                         failures,
                     )
+
+    def test_new_a_and_r_first_add_must_follow_unique_scaffold_activation(self) -> None:
+        for kind, event_id in (("A", "A005"), ("R", "R001")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(
+                    Path(directory), activate=False
+                )
+                repository = campaign.parents[1]
+                record, index = add_event_pair(campaign, kind, event_id)
+                _legacy_commit(
+                    repository,
+                    f"premature {event_id}",
+                    record.relative_to(repository).as_posix(),
+                    index.relative_to(repository).as_posix(),
+                )
+                anomaly_index = campaign / "anomalies" / "index.md"
+                existing_rows = b"".join(
+                    line
+                    for line in anomaly_index.read_bytes().splitlines(keepends=True)
+                    if re.fullmatch(rb"\| A\d{3} \|.*\|\n", line)
+                )
+                anomaly_index.write_bytes(
+                    validator.ANOMALY_INDEX_V3_SCAFFOLD + existing_rows
+                )
+                protocol = campaign / "protocol.md"
+                protocol.write_bytes(
+                    b"# Protocol\n\n"
+                    + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+                    + validator.ANOMALY_INDEX_V3_SCAFFOLD
+                    + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+                )
+                _legacy_commit(
+                    repository,
+                    "late scaffold activation",
+                    anomaly_index.relative_to(repository).as_posix(),
+                    protocol.relative_to(repository).as_posix(),
+                )
+                failures = validate_event_history_fixture(campaign, anchor)
+                self.assertTrue(
+                    any("scaffold activation must precede" in failure for failure in failures),
+                    failures,
+                )
+
+    def test_branch_event_merged_after_activation_is_still_premature(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(
+                Path(directory), activate=False
+            )
+            repository = campaign.parents[1]
+            subprocess.run(
+                ["git", "checkout", "-q", "-b", "premature-event"],
+                cwd=repository,
+                check=True,
+            )
+            record, resolution_index = add_event_pair(campaign, "R", "R001")
+            _legacy_commit(
+                repository,
+                "premature branch R001",
+                record.relative_to(repository).as_posix(),
+                resolution_index.relative_to(repository).as_posix(),
+            )
+            subprocess.run(
+                ["git", "checkout", "-q", "-b", "activation", anchor],
+                cwd=repository,
+                check=True,
+            )
+            anomaly_index = campaign / "anomalies" / "index.md"
+            anomaly_index.write_bytes(
+                validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS)
+            )
+            protocol = campaign / "protocol.md"
+            protocol.write_bytes(
+                b"# Protocol\n\n"
+                + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+                + validator.ANOMALY_INDEX_V3_SCAFFOLD
+                + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+            )
+            _legacy_commit(
+                repository,
+                "unique activation",
+                anomaly_index.relative_to(repository).as_posix(),
+                protocol.relative_to(repository).as_posix(),
+            )
+            subprocess.run(
+                ["git", "merge", "-q", "--no-edit", "premature-event"],
+                cwd=repository,
+                check=True,
+            )
+            failures = validate_event_history_fixture(campaign, anchor)
+            self.assertTrue(
+                any("scaffold activation must precede" in failure for failure in failures),
+                failures,
+            )
+
+    def test_production_campaign_cannot_override_fixed_legacy_anchor(self) -> None:
+        repository = REPOSITORY_ROOT
+        earlier_anchor = subprocess.check_output(
+            ["git", "rev-list", "--max-parents=0", "HEAD"],
+            cwd=repository,
+            text=True,
+        ).strip()
+        self.assertNotEqual(LEGACY_ANCHOR, earlier_anchor)
+        failures = validate_campaign(
+            CAMPAIGN,
+            ValidationPhase.PRECOMMIT,
+            legacy_anchor=earlier_anchor,
+        )
+        self.assertTrue(
+            any("fixed production legacy anchor" in failure for failure in failures),
+            failures,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            synthetic_campaign, synthetic_anchor = build_legacy_history_fixture(
+                Path(directory)
+            )
+            synthetic_failures = validate_campaign(
+                synthetic_campaign,
+                ValidationPhase.PRECOMMIT,
+                legacy_anchor=synthetic_anchor,
+            )
+            self.assertFalse(
+                any(
+                    "fixed production legacy anchor" in failure
+                    for failure in synthetic_failures
+                ),
+                synthetic_failures,
+            )
 
     def test_record_and_index_row_are_added_in_same_commit(self) -> None:
         for kind, event_id in (("A", "A005"), ("R", "R001")):
