@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -77,12 +78,7 @@ def _create_legacy_history_fixture(
         LEGACY_INDEX_PREFIX + b"".join(LEGACY_INDEX_ROWS)
     )
     protocol = campaign / "protocol.md"
-    protocol.write_bytes(
-        b"# Protocol\n\n"
-        + validator.ANOMALY_SCAFFOLD_FIXTURE_START
-        + getattr(validator, "ANOMALY_INDEX_V3_SCAFFOLD", b"MISSING\n")
-        + validator.ANOMALY_SCAFFOLD_FIXTURE_END
-    )
+    protocol.write_bytes(b"# Protocol\n\nLegacy protocol before activation.\n")
     anchor = _legacy_commit(
         root,
         "legacy anchor",
@@ -106,7 +102,16 @@ def _create_legacy_history_fixture(
                 else b""
             )
         )
-        activation_paths = [anomalies.relative_to(root).as_posix()]
+        protocol.write_bytes(
+            b"# Protocol\n\n"
+            + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+            + getattr(validator, "ANOMALY_INDEX_V3_SCAFFOLD", b"MISSING\n")
+            + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+        )
+        activation_paths = [
+            anomalies.relative_to(root).as_posix(),
+            protocol.relative_to(root).as_posix(),
+        ]
         _legacy_commit(root, "activate scaffold", *activation_paths)
     return campaign, anchor
 
@@ -158,17 +163,32 @@ def build_legacy_history_fixture(
     subprocess.run(
         ["git", "config", "core.autocrlf", "false"], cwd=root, check=True
     )
+    subprocess.run(
+        ["git", "config", "user.email", "legacy-tests@example.invalid"],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Legacy History Tests"],
+        cwd=root,
+        check=True,
+    )
     campaign = root / "evals" / "job-choice-persuasion-dialogue-test"
     anchor = _legacy_git(root, "rev-list", "--max-parents=0", "HEAD")
     return campaign, anchor
 
 
-def validate_legacy_fixture(campaign: Path, anchor: str) -> list[str]:
+def validate_legacy_fixture(
+    campaign: Path,
+    anchor: str,
+    phase: ValidationPhase = ValidationPhase.FINAL,
+) -> list[str]:
     repo = GitRepo.discover(campaign)
     return validator._validate_legacy_anomaly_history(
         repo,
         campaign.relative_to(repo.root).as_posix(),
         anchor,
+        phase=phase,
     )
 
 
@@ -3818,6 +3838,113 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             self.assertTrue(
                 any("protocol scaffold fixture" in failure for failure in failures), failures
             )
+
+    def test_precommit_rejects_staged_legacy_semantic_mutations_hidden_by_worktree(
+        self,
+    ) -> None:
+        mutations = (
+            "legacy-a",
+            "index-row",
+            "index-header",
+            "index-scaffold",
+            "protocol-fixture",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor = build_legacy_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                if mutation == "legacy-a":
+                    path = campaign / "anomalies" / "A001.md"
+                    expected = "cached legacy anomaly A001"
+                    changed = b"# A001\n\nstaged semantic mutation\n"
+                elif mutation.startswith("index-"):
+                    path = campaign / "anomalies" / "index.md"
+                    original = path.read_bytes()
+                    if mutation == "index-row":
+                        changed = original.replace(b"| A001 |", b"| A009 |", 1)
+                        expected = "cached legacy anomaly index row bytes"
+                    elif mutation == "index-header":
+                        changed = original.replace(b"| anomaly_id |", b"| staged_id |", 1)
+                        expected = "cached legacy anomaly index header"
+                    else:
+                        changed = original.replace(b"append-only", b"append only", 1)
+                        expected = "cached anomaly scaffold"
+                else:
+                    path = campaign / "protocol.md"
+                    expected = "cached protocol scaffold fixture"
+                    changed = path.read_bytes().replace(b"append-only", b"append only", 1)
+                original = path.read_bytes()
+                path.write_bytes(changed)
+                subprocess.run(
+                    ["git", "add", "--", path.relative_to(repository).as_posix()],
+                    cwd=repository,
+                    check=True,
+                )
+                path.write_bytes(original)
+                failures = validate_legacy_fixture(
+                    campaign, anchor, ValidationPhase.PRECOMMIT
+                )
+                self.assertTrue(any(expected in failure for failure in failures), failures)
+
+    def test_precommit_accepts_exact_pending_scaffold_activation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(
+                Path(directory), activate=False
+            )
+            repository = campaign.parents[1]
+            index = campaign / "anomalies" / "index.md"
+            protocol = campaign / "protocol.md"
+            index.write_bytes(
+                validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(LEGACY_INDEX_ROWS)
+            )
+            protocol.write_bytes(
+                b"# Protocol\n\n"
+                + validator.ANOMALY_SCAFFOLD_FIXTURE_START
+                + validator.ANOMALY_INDEX_V3_SCAFFOLD
+                + validator.ANOMALY_SCAFFOLD_FIXTURE_END
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "add",
+                    "--",
+                    index.relative_to(repository).as_posix(),
+                    protocol.relative_to(repository).as_posix(),
+                ],
+                cwd=repository,
+                check=True,
+            )
+            self.assertEqual(
+                [],
+                validate_legacy_fixture(
+                    campaign, anchor, ValidationPhase.PRECOMMIT
+                ),
+            )
+            self.assertTrue(
+                any(
+                    "scaffold activation" in failure
+                    for failure in validate_legacy_fixture(
+                        campaign, anchor, ValidationPhase.FINAL
+                    )
+                )
+            )
+
+    def test_cached_legacy_fixture_commits_without_global_identity(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+            clear=False,
+        ), tempfile.TemporaryDirectory() as directory:
+            campaign, anchor = build_legacy_history_fixture(Path(directory))
+            repository = campaign.parents[1]
+            self.assertEqual(
+                "Legacy History Tests",
+                _legacy_git(repository, "config", "--local", "user.name"),
+            )
+            marker = repository / "identity-proof.txt"
+            marker.write_text("local identity only\n", encoding="utf-8", newline="\n")
+            _legacy_commit(repository, "prove local identity", marker.name)
+            self.assertEqual([], validate_legacy_fixture(campaign, anchor))
 
 
 if __name__ == "__main__":

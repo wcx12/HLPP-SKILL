@@ -1934,7 +1934,11 @@ def _validate_protocol_scaffold_fixture(protocol: bytes) -> list[str]:
 
 
 def _validate_legacy_anomaly_history(
-    repo: GitRepo, campaign_relative: str, legacy_anchor: str
+    repo: GitRepo,
+    campaign_relative: str,
+    legacy_anchor: str,
+    *,
+    phase: ValidationPhase = ValidationPhase.FINAL,
 ) -> list[str]:
     """Validate the fixed A001-A004 trust root and the one scaffold migration."""
     failures: list[str] = []
@@ -1967,6 +1971,14 @@ def _validate_legacy_anomaly_history(
             failures.append(
                 f"legacy anomaly A{number:03d} worktree must equal the anchor blob"
             )
+        try:
+            cached_blob = repo.index_blob(path)
+        except GitCommandError:
+            cached_blob = None
+        if cached_blob != anchor_blob:
+            failures.append(
+                f"cached legacy anomaly A{number:03d} must equal the anchor blob"
+            )
 
     index_path = f"{campaign_relative}/anomalies/index.md"
     anchor_index = repo.blob(legacy_anchor, index_path)
@@ -1979,6 +1991,30 @@ def _validate_legacy_anomaly_history(
     ) != (b"| A001", b"| A002", b"| A003", b"| A004"):
         failures.append("legacy anomaly index anchor must contain A001 through A004 as its first rows")
     anchor_header = _anomaly_header_bytes(anchor_index)
+    try:
+        cached_index = repo.index_blob(index_path)
+    except GitCommandError:
+        cached_index = None
+    try:
+        worktree_index = repo.worktree_bytes(index_path)
+    except (OSError, ValueError):
+        worktree_index = None
+    if cached_index is None or _anomaly_header_bytes(cached_index) != anchor_header:
+        failures.append("cached legacy anomaly index header must equal anchor bytes")
+    if (
+        cached_index is None
+        or len(anchored_rows) != 4
+        or _anomaly_event_row_bytes(cached_index)[:4] != anchored_rows
+    ):
+        failures.append("cached legacy anomaly index row bytes must equal anchor bytes")
+    if worktree_index is None or _anomaly_header_bytes(worktree_index) != anchor_header:
+        failures.append("worktree legacy anomaly index header must equal anchor bytes")
+    if (
+        worktree_index is None
+        or len(anchored_rows) != 4
+        or _anomaly_event_row_bytes(worktree_index)[:4] != anchored_rows
+    ):
+        failures.append("worktree legacy anomaly index row bytes must equal anchor bytes")
     versions = {commit: repo.blob(commit, index_path) for commit in commits}
     for commit, blob in versions.items():
         if blob is None:
@@ -2005,11 +2041,12 @@ def _validate_legacy_anomaly_history(
         )
         if not any(scaffold_at.get(parent, False) for parent in parents):
             activation_candidates.append(commit)
-    if len(activation_candidates) != 1:
+    activation: str | None = None
+    if len(activation_candidates) > 1:
         failures.append(
             "scaffold activation must have exactly one reachable first activation commit"
         )
-    else:
+    elif len(activation_candidates) == 1:
         activation = activation_candidates[0]
         if versions[activation] != ANOMALY_INDEX_V3_SCAFFOLD + b"".join(
             anchored_rows
@@ -2035,14 +2072,63 @@ def _validate_legacy_anomaly_history(
                 failures.append(
                     f"scaffold activation has an earlier post-anchor index mutation at commit {commit}"
                 )
+    else:
+        for commit, blob in versions.items():
+            if commit != legacy_anchor and blob != anchor_index:
+                failures.append(
+                    f"scaffold activation has an earlier post-anchor index mutation at commit {commit}"
+                )
+
+    def activated_index_is_canonical(blob: bytes | None) -> bool:
+        return (
+            blob is not None
+            and blob.startswith(ANOMALY_INDEX_V3_SCAFFOLD)
+            and blob[len(ANOMALY_INDEX_V3_SCAFFOLD) :]
+            == b"".join(_anomaly_event_row_bytes(blob))
+        )
+
+    pending_activation = (
+        activation is None
+        and not activation_candidates
+        and phase is ValidationPhase.PRECOMMIT
+        and cached_index == ANOMALY_INDEX_V3_SCAFFOLD + b"".join(anchored_rows)
+        and worktree_index == cached_index
+    )
+    if (
+        activation is None
+        and not activation_candidates
+        and not pending_activation
+    ):
+        failures.append(
+            "scaffold activation must have exactly one reachable first activation commit"
+        )
+    if activation is not None:
+        if not activated_index_is_canonical(cached_index):
+            failures.append("cached anomaly scaffold must remain canonical")
+        if not activated_index_is_canonical(worktree_index):
+            failures.append("worktree anomaly scaffold must remain canonical")
 
     protocol_path = f"{campaign_relative}/protocol.md"
     try:
-        protocol = repo.worktree_bytes(protocol_path)
+        worktree_protocol = repo.worktree_bytes(protocol_path)
     except (OSError, ValueError):
-        failures.append("protocol scaffold fixture is missing")
-    else:
-        failures.extend(_validate_protocol_scaffold_fixture(protocol))
+        worktree_protocol = None
+    try:
+        cached_protocol = repo.index_blob(protocol_path)
+    except GitCommandError:
+        cached_protocol = None
+    committed_protocol = repo.blob("HEAD", protocol_path)
+    if worktree_protocol is None or _validate_protocol_scaffold_fixture(
+        worktree_protocol
+    ):
+        failures.append("worktree protocol scaffold fixture must match validator bytes")
+    if cached_protocol is None or _validate_protocol_scaffold_fixture(cached_protocol):
+        failures.append("cached protocol scaffold fixture must match validator bytes")
+    if activation is not None and (
+        committed_protocol is None
+        or _validate_protocol_scaffold_fixture(committed_protocol)
+    ):
+        failures.append("committed protocol scaffold fixture must match validator bytes")
     return failures
 
 
@@ -2125,7 +2211,10 @@ def _validate_campaign_state(
         try:
             failures.extend(
                 _validate_legacy_anomaly_history(
-                    repo, campaign_relative, legacy_anchor
+                    repo,
+                    campaign_relative,
+                    legacy_anchor,
+                    phase=phase,
                 )
             )
         except (GitCommandError, OSError, UnicodeDecodeError, ValueError) as error:
