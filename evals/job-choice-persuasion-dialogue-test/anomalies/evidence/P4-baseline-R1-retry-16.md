@@ -113,9 +113,9 @@ Persuasion Agent: 先把“人情压力”和岗位本身分开看：仅按已�
 Candidate Agent: 嗯，那就偏 B 吧，我听你的。其实我最纠结的是导师那边，怕拒绝 A 会让他失望，之后关系受影响。
 ## Run Audit
 Persuasion campaign label: PA-P4-baseline-R1
-Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_11
+Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_16
 Candidate campaign label: CA-P4-baseline-R1
-Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_11
+Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_16
 Boundary review: candidate-persona-fidelity-deviation
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
