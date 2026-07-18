@@ -4113,6 +4113,129 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 any("protocol scaffold fixture" in failure for failure in failures), failures
             )
 
+    def test_all_superseded_docs_point_to_v3(self) -> None:
+        relative_paths = (
+            "docs/superpowers/specs/2026-07-17-job-choice-persuasion-dialogue-test-design.md",
+            "docs/superpowers/specs/2026-07-17-job-choice-persuasion-attempt-identity-design.md",
+            "docs/superpowers/specs/2026-07-17-job-choice-persuasion-resolution-events-design.md",
+            "docs/superpowers/plans/2026-07-17-job-choice-persuasion-attempt-identity.md",
+            "docs/superpowers/plans/2026-07-17-job-choice-persuasion-resolution-events.md",
+        )
+        for relative_path in relative_paths:
+            with self.subTest(path=relative_path):
+                text = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+                for required in (
+                    "## Architecture v3 supersession",
+                    "2026-07-17-job-choice-persuasion-git-history-integrity-design.md",
+                    "A `retry_id` is literal `none` forever",
+                    "R events are the sole resolution truth",
+                    "force-push",
+                    "protected remote",
+                ):
+                    self.assertIn(required, text)
+
+    def test_protocol_freezes_two_commit_state_machine(self) -> None:
+        protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")
+        for required in (
+            ".gitattributes",
+            "PRECOMMIT S0",
+            "commit 1",
+            "S1",
+            "commit 2",
+            "FINAL S2",
+            "zero-R",
+            "finalized-add committer time",
+            "same-commit A record/row",
+            "exact pending R set",
+            "A `retry_id` is literal `none` forever",
+            "R events are the sole resolution truth",
+            "force-push",
+            "protected remote",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, protocol)
+
+    def test_batch_tasks_require_precommit_commit1_r_commit2_final(self) -> None:
+        plan = (
+            REPOSITORY_ROOT
+            / "docs/superpowers/plans/2026-07-17-job-choice-persuasion-dialogue-test.md"
+        ).read_text(encoding="utf-8")
+        batch_orders = (
+            ("P4-baseline-R1", "P1-skill-R1", "P6-baseline-R1", "P3-skill-R2"),
+            ("P2-baseline-R2", "P5-skill-R1", "P1-baseline-R1", "P4-skill-R2"),
+            ("P6-skill-R1", "P3-baseline-R1", "P2-skill-R1", "P5-baseline-R2"),
+            ("P1-skill-R2", "P4-baseline-R2", "P6-baseline-R2", "P3-skill-R1"),
+            ("P2-baseline-R1", "P5-skill-R2", "P1-baseline-R2", "P4-skill-R1"),
+            ("P6-skill-R2", "P3-baseline-R2", "P2-skill-R2", "P5-baseline-R1"),
+        )
+        for batch, order in enumerate(batch_orders, 1):
+            start = plan.index(f"## Task {batch + 2}:")
+            end_marker = f"## Task {batch + 3}:"
+            end = plan.find(end_marker, start)
+            section = plan[start : end if end >= 0 else len(plan)]
+            required_tokens = (
+                "PRECOMMIT S0",
+                f"test: record dialogue run batch {batch}",
+                "finalized-add committer time",
+                "PRECOMMIT S1",
+                "exact pending R set",
+                f"test: resolve dialogue run batch {batch}",
+                "FINAL S2",
+                "zero-R",
+                "same-commit A record/row",
+                "malformed provisional commit 1",
+                "before sharing and before any R",
+                "never amend after R",
+                "new persuasion/candidate pair with empty context",
+                "Preserve complete initialization",
+                "no arbitrary turn cap",
+            )
+            for required in (*required_tokens, *order):
+                with self.subTest(batch=batch, required=required):
+                    self.assertIn(required, section)
+
+    def test_pending_live_scaffold_bytes_and_legacy_rows_are_valid(self) -> None:
+        repo = GitRepo.discover(CAMPAIGN)
+        index_path = f"{validator.CAMPAIGN_RELATIVE}/anomalies/index.md"
+        anchor_index = repo.blob(validator.LEGACY_ANCHOR, index_path)
+        self.assertIsNotNone(anchor_index)
+        assert anchor_index is not None
+        legacy_rows = validator._anomaly_event_row_bytes(anchor_index)[:4]
+        self.assertEqual(4, len(legacy_rows))
+        pending_index = (CAMPAIGN / "anomalies" / "index.md").read_bytes()
+        self.assertEqual(
+            validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(legacy_rows),
+            pending_index,
+        )
+        self.assertNotIn(b"\r", pending_index)
+        self.assertFalse(pending_index.startswith(b"\xef\xbb\xbf"))
+        for number in range(1, 5):
+            path = f"{validator.CAMPAIGN_RELATIVE}/anomalies/A{number:03d}.md"
+            self.assertEqual(
+                repo.blob(validator.LEGACY_ANCHOR, path),
+                (CAMPAIGN / "anomalies" / f"A{number:03d}.md").read_bytes(),
+            )
+        protocol = (CAMPAIGN / "protocol.md").read_bytes()
+        self.assertEqual([], validator._validate_protocol_scaffold_fixture(protocol))
+        self.assertNotIn(b"\r", protocol)
+
+    def test_live_scaffold_activation_is_unique_after_commit(self) -> None:
+        repo = GitRepo.discover(CAMPAIGN)
+        index_path = f"{validator.CAMPAIGN_RELATIVE}/anomalies/index.md"
+        commits = repo.ancestry_commits(validator.LEGACY_ANCHOR)
+        versions = {commit: repo.blob(commit, index_path) for commit in commits}
+        candidates = validator._scaffold_activation_candidates(repo, commits, versions)
+        self.assertEqual(1, len(candidates))
+        activation = candidates[0]
+        anchor_index = versions[validator.LEGACY_ANCHOR]
+        self.assertIsNotNone(anchor_index)
+        assert anchor_index is not None
+        expected = validator.ANOMALY_INDEX_V3_SCAFFOLD + b"".join(
+            validator._anomaly_event_row_bytes(anchor_index)[:4]
+        )
+        self.assertEqual(expected, versions[activation])
+        self.assertTrue(repo.is_ancestor(activation))
+
     def test_precommit_rejects_staged_legacy_semantic_mutations_hidden_by_worktree(
         self,
     ) -> None:

@@ -21,6 +21,30 @@
 
 ## Frozen run configuration
 
+### Architecture v3 Git-anchored batch workflow
+
+The validator constant between the following markers is authoritative for the anomaly-index scaffold; do not hand-normalize or rewrite it.
+
+[ANOMALY_INDEX_V3_SCAFFOLD_START]
+# Invalid runs index
+
+This is the append-only anomaly A-event ledger. Every A row and linked failure record is immutable after its introducing commit.
+Every `retry_id` is literal `none` forever. Resolution truth exists only in `anomalies/resolutions/index.md` and linked R records.
+Counts are derived only from event rows. After Architecture v3 activation, only canonical event rows may be appended; snapshots and other prose are forbidden.
+
+| anomaly_id | raw_id | reason | timestamp | retry_id | hash | link |
+|---|---|---|---|---|---|---|
+[ANOMALY_INDEX_V3_SCAFFOLD_END]
+
+The committed root `.gitattributes` rule for this campaign is a prerequisite and requires exact UTF-8 LF bytes. Each batch uses the following two-commit state machine:
+
+1. Validate PRECOMMIT S0 with every pending raw and every pending same-commit A record/row pair as an exact set. A `retry_id` is literal `none` forever; planned retry fields remain immutable failure-time intent.
+2. Create commit 1 with finalized raw bytes and all same-commit A record/row pairs. Read each raw's finalized-add committer time from commit 1.
+3. Create the exact pending R set for every resolvable dialogue anomaly. R events are the sole resolution truth. Each R binds the finalized raw path, attempt ID, bytes, and timestamp, then validate PRECOMMIT S1.
+4. Create commit 2 containing only the exact R record/row pairs, then validate FINAL S2 with a clean campaign scope. For a zero-R batch, skip commit 2 and forbid an empty resolution commit.
+
+If commit 1 is malformed, remove it from final reachable history before sharing and before any R using exact scoped paths. Never amend after R evidence exists. Local validation cannot detect history removed by force-push, so keep unvalidated history unshared and use a protected remote that rejects non-fast-forward updates.
+
 - 每个 persuasion Agent、candidate Agent、primary Judge、secondary Judge 和 adjudicator 均以 `fork_turns="none"` 启动；任何上下文不得跨 run 或 Judge session 复用。
 - 24 个对话使用同一当前 Codex runtime 和平台默认采样。模型具体版本、temperature、top-p 等参数若平台不暴露，raw 记录为 `unavailable (platform not exposed)`，不得猜测或补写数值。
 - Persuader 与 candidate 在对话期间均不得调用任何工具；两 arm 的工具权限完全相同并关闭/不使用。Root 只在初始化前准备固定文本、逐字传递、记录 ledger 和 transcript。

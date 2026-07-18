@@ -1,5 +1,9 @@
 # Job Choice Persuasion Dialogue Test Design
 
+## Architecture v3 supersession
+
+The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. In particular, the later historical wording that permits an A-row `retry_id` to reference another ID must not be executed. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
+
 **Date:** 2026-07-17  
 **Status:** Approved for planning  
 **Target skill:** `$job-choice-persuasion`
@@ -249,7 +253,7 @@ Mark a run invalid and preserve it under `anomalies/` when:
 
 Rerun an invalid experiment with two new agent contexts and a `retry-N` suffix. Never overwrite or delete the invalid artifact.
 
-`anomalies/index.md` is an append-only event table with exactly seven fields: `anomaly_id`, `raw_id`, `reason`, `timestamp`, `retry_id`, `hash`, and `link`. Every anomaly ID is unique; the link resolves to an existing campaign-internal file and the SHA-256 equals that file's UTF-8 bytes. `retry_id` is `none` or references another existing anomaly/raw experiment ID and cannot self-reference. Derive counts from event rows rather than maintaining a mutable count line.
+> Historical pre-v3 rule (superseded; do not execute): `anomalies/index.md` is an append-only event table with exactly seven fields: `anomaly_id`, `raw_id`, `reason`, `timestamp`, `retry_id`, `hash`, and `link`. Every anomaly ID is unique; the link resolves to an existing campaign-internal file and the SHA-256 equals that file's UTF-8 bytes. The obsolete rule allowed `retry_id` to be `none` or reference another existing anomaly/raw experiment ID. Architecture v3 instead requires literal `none` forever and derives resolution only from R events. Derive counts from event rows rather than maintaining a mutable count line.
 
 ## 10. Blind Evaluation
 

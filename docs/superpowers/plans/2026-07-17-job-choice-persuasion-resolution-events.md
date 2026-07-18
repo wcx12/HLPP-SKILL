@@ -1,5 +1,9 @@
 # Job-Choice Persuasion Resolution Events Implementation Plan
 
+## Architecture v3 supersession
+
+The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](../specs/2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace mutable anomaly resolution references with a separate append-only R-event ledger and enforce canonical non-consuming pre-spawn attempt identity.
@@ -376,7 +380,7 @@ A001–A004 remain unchanged and have no R rows because their same-base valid ra
 
 - [ ] **Step 3: Update original plan Tasks 3–8**
 
-For every batch task, instruct Root to leave A rows/records immutable with `retry_id: none`; after a valid raw is finalized, append one R event for each same-base dialogue anomaly, allow several R events to share the final attempt ID, hash the current raw bytes, and never create R events for pre-spawn failures. Add the resolution index and new R files to each batch's staging list.
+> Historical Architecture v2 batching instruction (superseded; do not execute): after a valid raw is finalized, append R events and add them to the batch staging list. Architecture v3 retains immutable A rows with `retry_id: none` and the R schema, but requires commit 1 to anchor raw/A evidence before the exact R set is created and committed separately as commit 2.
 
 - [ ] **Step 4: Update protocol fixture markers**
 

@@ -371,15 +371,25 @@ git commit -m "test: add isolated dialogue personas and protocol"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve every invalid run and immutable A event with `retry_id: none`, including immediate planned retry ID/path, then retry only with another fresh pair. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 1–4 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 1"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 1"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 4: Run frozen-order batch 2 (runs 5–8)
 
@@ -395,15 +405,25 @@ git commit -m "test: record dialogue run batch 1"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve invalid runs and immutable A events with `retry_id: none`, including immediate planned retry ID/path, and exclude them from the valid 24. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 5–8 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 2"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 2"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 5: Run frozen-order batch 3 (runs 9–12)
 
@@ -419,15 +439,25 @@ git commit -m "test: record dialogue run batch 2"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve invalid attempts and immutable A events with `retry_id: none`, including immediate planned retry ID/path, without overwriting or counting them. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 9–12 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R2.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 3"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 3"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 6: Run frozen-order batch 4 (runs 13–16)
 
@@ -443,15 +473,25 @@ git commit -m "test: record dialogue run batch 3"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve invalid runs and immutable A events with `retry_id: none`; never repair, overwrite, or count them. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 13–16 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-skill-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 4"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 4"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 7: Run frozen-order batch 5 (runs 17–20)
 
@@ -467,15 +507,25 @@ git commit -m "test: record dialogue run batch 4"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve invalid attempts and immutable A events with `retry_id: none`, including immediate planned retry ID/path, and exclude them from the valid set. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 17–20 for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-baseline-R1.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P1-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P4-skill-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 5"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 5"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 8: Run frozen-order batch 6 (runs 21–24)
 
@@ -491,15 +541,25 @@ git commit -m "test: record dialogue run batch 5"
 - [ ] After every complete Persuasion Agent message plus following Candidate Agent reply, append exactly one in-transcript ledger row with `fact`, `preference_interpretation`, `floor_or_threshold`, `countercase_response`, and `action_or_decision_signal`; each cell is literal `none` or a nonempty substantive item, and incomplete exchanges get no row. Dialogue strictly alternates `Persuasion Agent:` then `Candidate Agent:` from first through last with no unmatched turn. Stop immediately after exactly three consecutive all-none roundtrips; a fourth message is forbidden. Any uncertain boundary makes the attempt an anomaly requiring manual review, not a valid run.
 - [ ] Keep each listed raw filename and `experiment_id` as its fixed slot. Set required valid-raw `attempt_id` to the base ID for initial success or `<base>-retry-N` after exactly contiguous failed dialogue ordinals `0..N-1`; spawn task basenames must use `_attempt_1` or that exact `_retry_N` ordinal.
 - [ ] In each raw `## Run Audit`, preserve `PA-<raw_id>`/`CA-<raw_id>` campaign labels and copy both Actual Agent IDs exactly as returned by spawn; require nonempty, different, globally unreused actual IDs. Record `Boundary review: clear`, sequential roundtrip numbers, and SHA-256 linkage to every complete turn pair using CRLF/CR→LF, removal of trailing blank separator lines only, and hashing of all remaining UTF-8 bytes. Preserve complete initialization, Public Scenario, dialogue, terminal trigger, and classification.
-- [ ] Preserve invalid runs and immutable A events with `retry_id: none`, including immediate planned retry ID/path, and never count them among the 24. After the same-base valid raw is finalized, append one R event per dialogue anomaly using its exact attempt ID and current raw-byte SHA-256; several R events may share that final attempt. Never create R events for pre-spawn failures. Stage the resolution index and new R records with the batch.
+- [ ] Preserve every invalid run and immutable A event. A `retry_id` is literal `none` forever; R events are the sole resolution truth, and no R evidence may be created or staged before commit 1.
 - [ ] Audit runs 21–24 and the complete 24-run sequence for frozen order, fresh-pair isolation, arm treatment, verbatim transfer, ledger/terminal completeness, and invalid/retry provenance.
-- [ ] Stage exactly the four valid raw files plus the anomaly index, add any new anomaly records, then commit:
+- [ ] Validate PRECOMMIT S0 for the exact pending raw set and every same-commit A record/row pair. Preserve complete initialization, Public Scenario, full dialogue, audit, terminal evidence, fresh-pair isolation, and no arbitrary turn cap.
+- [ ] Stage only the four finalized raw files, `anomalies/index.md`, and the exact new A records, then create commit 1:
 
 ```powershell
-git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions
-# If created, also: git add evals/job-choice-persuasion-dialogue-test/anomalies/<new-anomaly-record>.md [...]
+git add evals/job-choice-persuasion-dialogue-test/transcripts/raw/P6-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P3-baseline-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P2-skill-R2.md evals/job-choice-persuasion-dialogue-test/transcripts/raw/P5-baseline-R1.md evals/job-choice-persuasion-dialogue-test/anomalies/index.md
+# Add only the exact new A record paths paired with the appended A rows.
 git commit -m "test: record dialogue run batch 6"
 ```
+
+- [ ] Read every finalized-add committer time from commit 1. Create the exact pending R set for all and only resolvable dialogue anomalies; pre-spawn anomalies receive no R. Validate PRECOMMIT S1, then stage only the exact R records and their index rows and create commit 2:
+
+```powershell
+git add evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/index.md evals/job-choice-persuasion-dialogue-test/anomalies/resolutions/<exact-R-record>.md [...]
+git commit -m "test: resolve dialogue run batch 6"
+```
+
+- [ ] Validate FINAL S2 with clean exact bytes. For a zero-R batch, skip commit 2 and forbid an empty resolution commit. If a malformed provisional commit 1 exists, remove it from final reachable history using exact scoped paths before sharing and before any R; never amend after R.
 
 ## Task 9: Validate raw records and create blind copies
 

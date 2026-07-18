@@ -1,5 +1,9 @@
 # Job-Choice Persuasion Attempt Identity Implementation Plan
 
+## Architecture v3 supersession
+
+The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](../specs/2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. The historical mutable retry-reference architecture and its fixtures, tests, protocol mutation, and backfill steps must not be executed; only its fixed `attempt_id`, ordinal, and planned-retry concepts remain applicable. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add first-class valid-run attempt identity while preserving the fixed 24 raw file slots and making anomaly resolution references exact.
@@ -82,11 +86,11 @@ Add required `attempt_id` to protocol frontmatter and explain fixed slot versus 
 
 - [ ] **Step 2: Update anomaly resolution semantics**
 
-State that `retry_id` is `none` until resolution and afterward equals the same-base valid raw's exact `attempt_id`; only collected valid attempt IDs are referenceable.
+> Historical pre-v3 instruction (superseded; do not execute): state that `retry_id` is `none` until resolution and afterward equals the same-base valid raw's exact `attempt_id`; only collected valid attempt IDs are referenceable.
 
 - [ ] **Step 3: Update original plan Tasks 3–8**
 
-For each run batch, require the fixed raw slot's `attempt_id`, derive it from failed dialogue attempts, match spawn task paths to its ordinal, and backfill anomaly `retry_id` only after a valid resolution exists. Keep planned retry fields unchanged.
+> Historical pre-v3 instruction (superseded; do not execute): for each run batch, derive the fixed raw slot's `attempt_id` and backfill anomaly `retry_id` after a valid resolution. Architecture v3 retains the fixed attempt identity and planned retry fields but forbids the backfill.
 
 ### Task 4: Verify and commit
 

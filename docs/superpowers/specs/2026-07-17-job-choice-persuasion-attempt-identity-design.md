@@ -1,5 +1,9 @@
 # Job-Choice Persuasion Attempt Identity Design
 
+## Architecture v3 supersession
+
+The Git-history, evidence-lifetime, timestamp, and batch-state rules in [Job-Choice Persuasion Git-History Integrity Design](2026-07-17-job-choice-persuasion-git-history-integrity-design.md) supersede conflicting operational instructions below. Historical rationale remains for context, but active execution follows Architecture v3: A `retry_id` is literal `none` forever, and R events are the sole resolution truth. Because published Git history cannot reliably forbid force-push rewriting, operators must keep the branch unshared until validation succeeds and use a protected remote that rejects non-fast-forward updates before dialogue evidence is shared.
+
 ## Purpose
 
 Keep the campaign's 24 valid raw file slots stable while representing the actual dialogue attempt that produced each valid result. This removes the ambiguity between a fixed experiment slot and an initial or retried execution.
