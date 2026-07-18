@@ -117,9 +117,9 @@ Candidate Agent: 最难放下的其实是创始人和导师的人情压力。我
 工作本身我更担心 B 的轮岗会不会让我偏离算法。如果能确认轮岗仍以算法相关团队为主，我对 B 会踏实很多。
 ## Run Audit
 Persuasion campaign label: PA-P4-baseline-R1
-Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_11
+Persuasion Actual Agent ID: /root/task3_final_hardening_impl/pers_p4_baseline_r1_retry_19
 Candidate campaign label: CA-P4-baseline-R1
-Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_11
+Candidate Actual Agent ID: /root/task3_final_hardening_impl/cand_p4_baseline_r1_retry_19
 Boundary review: candidate-persona-fidelity-deviation
 
 | roundtrip | persuasion_message_sha256 | candidate_message_sha256 | fact | preference_interpretation | floor_or_threshold | countercase_response | action_or_decision_signal |
