@@ -5224,6 +5224,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
     def test_s0_accepts_pending_raw_and_a_pairs_only(self) -> None:
         for scenario in (
             "pending-raw-and-a",
+            "final-pending-raw-and-a",
             "temporary-unresolved-a",
             "record-without-row",
             "row-without-record",
@@ -5234,7 +5235,7 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 repository = campaign.parents[1]
                 raw.write_bytes(_raw_history_body())
                 record, index = add_state_dialogue_anomaly(campaign)
-                if scenario == "pending-raw-and-a":
+                if scenario in {"pending-raw-and-a", "final-pending-raw-and-a"}:
                     stage_paths(repository, raw, record, index)
                 elif scenario == "temporary-unresolved-a":
                     raw.unlink()
@@ -5253,27 +5254,41 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         campaign, raw, anomaly_id="A005"
                     )
                     stage_paths(repository, resolution, resolution_index)
-                result = _validate_campaign_state(
-                    campaign,
-                    ValidationPhase.PRECOMMIT,
-                    legacy_anchor=anchor,
+                phase = (
+                    ValidationPhase.FINAL
+                    if scenario == "final-pending-raw-and-a"
+                    else ValidationPhase.PRECOMMIT
                 )
-                self.assertEqual(CampaignState.S0, result.state)
+                repo = GitRepo.discover(campaign)
+                state, state_failures = validator._classify_campaign_state(
+                    repo,
+                    campaign.relative_to(repo.root).as_posix(),
+                    anchor,
+                    phase,
+                )
+                self.assertEqual(CampaignState.S0, state)
                 if scenario in {"pending-raw-and-a", "temporary-unresolved-a"}:
-                    self.assertFalse(
-                        any("S0 pending" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual([], state_failures)
+                elif scenario == "final-pending-raw-and-a":
+                    self.assertEqual(
+                        ["FINAL requires campaign state S2, found S0"],
+                        state_failures,
                     )
                 elif scenario in {"record-without-row", "row-without-record"}:
-                    self.assertTrue(
-                        any("S0 pending A record/row pairs" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual(
+                        ["S0 pending A record/row pairs must be complete and exact"],
+                        state_failures,
                     )
                 else:
-                    self.assertTrue(
-                        any("S0 must not contain pending R evidence" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual(
+                        ["S0 must not contain pending R evidence"], state_failures
                     )
+                integrated = _validate_campaign_state(
+                    campaign,
+                    phase,
+                    legacy_anchor=anchor,
+                )
+                self.assertEqual(CampaignState.S0, integrated.state)
 
     def test_s1_requires_complete_pending_r_set_and_cannot_final(self) -> None:
         for scenario in ("complete", "missing", "record-only", "final-gap", "dirty-raw"):
@@ -5308,59 +5323,105 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                         b"|---|---|---|---|---|---|---|\n"
                     )
                 phase = ValidationPhase.FINAL if scenario == "final-gap" else ValidationPhase.PRECOMMIT
-                result = _validate_campaign_state(campaign, phase, legacy_anchor=anchor)
-                self.assertEqual(CampaignState.S1, result.state)
+                repo = GitRepo.discover(campaign)
+                state, state_failures = validator._classify_campaign_state(
+                    repo,
+                    campaign.relative_to(repo.root).as_posix(),
+                    anchor,
+                    phase,
+                )
+                self.assertEqual(CampaignState.S1, state)
                 if scenario == "complete":
-                    self.assertFalse(
-                        any("S1 pending R" in failure for failure in result.failures),
-                        result.failures,
-                    )
+                    self.assertEqual([], state_failures)
                 elif scenario == "dirty-raw":
-                    self.assertTrue(
-                        any("pending R requires clean committed raw" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual(
+                        ["pending R requires clean committed raw: R001"],
+                        state_failures,
                     )
                 elif scenario == "final-gap":
-                    self.assertTrue(
-                        any("FINAL requires campaign state S2" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual(
+                        [
+                            "S1 pending R record/row pairs must exactly resolve every required anomaly",
+                            "FINAL requires campaign state S2, found S1",
+                        ],
+                        state_failures,
                     )
                 else:
-                    self.assertTrue(
-                        any("S1 pending R record/row pairs" in failure for failure in result.failures),
-                        result.failures,
+                    self.assertEqual(
+                        [
+                            "S1 pending R record/row pairs must exactly resolve every required anomaly"
+                        ],
+                        state_failures,
                     )
+                integrated = _validate_campaign_state(
+                    campaign, phase, legacy_anchor=anchor
+                )
+                self.assertEqual(CampaignState.S1, integrated.state)
 
     def test_s2_requires_committed_resolutions_and_clean_history(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
-            repository = campaign.parents[1]
-            raw.write_bytes(_raw_history_body())
-            anomaly, anomaly_index = add_state_dialogue_anomaly(campaign)
-            _legacy_commit(
-                repository,
-                "test: record dialogue run batch 1",
-                raw.relative_to(repository).as_posix(),
-                anomaly.relative_to(repository).as_posix(),
-                anomaly_index.relative_to(repository).as_posix(),
-            )
-            resolution, resolution_index = add_raw_resolution(
-                campaign, raw, anomaly_id="A005"
-            )
-            _legacy_commit(
-                repository,
-                "test: resolve dialogue run batch 1",
-                resolution.relative_to(repository).as_posix(),
-                resolution_index.relative_to(repository).as_posix(),
-            )
-            result = _validate_campaign_state(
-                campaign, ValidationPhase.FINAL, legacy_anchor=anchor
-            )
-            self.assertEqual(CampaignState.S2, result.state)
-            self.assertFalse(
-                any("campaign state" in failure for failure in result.failures),
-                result.failures,
-            )
+        for scenario in ("clean", "tracked-dirty", "untracked"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                campaign, anchor, raw = build_finalized_raw_history_fixture(Path(directory))
+                repository = campaign.parents[1]
+                raw.write_bytes(_raw_history_body())
+                anomaly, anomaly_index = add_state_dialogue_anomaly(campaign)
+                tracked_note = campaign / "batch-note.md"
+                tracked_note.write_text("committed\n", encoding="utf-8", newline="\n")
+                _legacy_commit(
+                    repository,
+                    "test: record dialogue run batch 1",
+                    raw.relative_to(repository).as_posix(),
+                    anomaly.relative_to(repository).as_posix(),
+                    anomaly_index.relative_to(repository).as_posix(),
+                    tracked_note.relative_to(repository).as_posix(),
+                )
+                resolution, resolution_index = add_raw_resolution(
+                    campaign, raw, anomaly_id="A005"
+                )
+                _legacy_commit(
+                    repository,
+                    "test: resolve dialogue run batch 1",
+                    resolution.relative_to(repository).as_posix(),
+                    resolution_index.relative_to(repository).as_posix(),
+                )
+                if scenario == "tracked-dirty":
+                    tracked_note.write_text("dirty\n", encoding="utf-8", newline="\n")
+                elif scenario == "untracked":
+                    (campaign / "scratch.md").write_text(
+                        "untracked\n", encoding="utf-8", newline="\n"
+                    )
+                repo = GitRepo.discover(campaign)
+                state, state_failures = validator._classify_campaign_state(
+                    repo,
+                    campaign.relative_to(repo.root).as_posix(),
+                    anchor,
+                    ValidationPhase.FINAL,
+                )
+                integrated = _validate_campaign_state(
+                    campaign, ValidationPhase.FINAL, legacy_anchor=anchor
+                )
+                if scenario == "clean":
+                    self.assertEqual(CampaignState.S2, state)
+                    self.assertEqual([], state_failures)
+                    self.assertEqual(CampaignState.S2, integrated.state)
+                else:
+                    self.assertEqual(CampaignState.S0, state)
+                    self.assertEqual(
+                        ["FINAL requires campaign state S2, found S0"],
+                        state_failures,
+                    )
+                    self.assertEqual(CampaignState.S0, integrated.state)
+                    self.assertIn(
+                        "final campaign worktree and index must be clean",
+                        integrated.failures,
+                    )
+                    expected = (
+                        f"{tracked_note.relative_to(repository).as_posix()}: differs from HEAD blob"
+                        if scenario == "tracked-dirty"
+                        else "untracked campaign file: "
+                        + (campaign / "scratch.md").relative_to(repository).as_posix()
+                    )
+                    self.assertIn(expected, integrated.failures)
 
     def test_zero_r_batch_skips_resolution_commit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -5372,14 +5433,19 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                 "test: record dialogue run batch 2",
                 raw.relative_to(repository).as_posix(),
             )
-            result = _validate_campaign_state(
+            repo = GitRepo.discover(campaign)
+            state, state_failures = validator._classify_campaign_state(
+                repo,
+                campaign.relative_to(repo.root).as_posix(),
+                anchor,
+                ValidationPhase.FINAL,
+            )
+            self.assertEqual(CampaignState.S2, state)
+            self.assertEqual([], state_failures)
+            integrated = _validate_campaign_state(
                 campaign, ValidationPhase.FINAL, legacy_anchor=anchor
             )
-            self.assertEqual(CampaignState.S2, result.state)
-            self.assertFalse(
-                any("campaign state" in failure for failure in result.failures),
-                result.failures,
-            )
+            self.assertEqual(CampaignState.S2, integrated.state)
             subjects = _legacy_git(repository, "log", "--format=%s")
             self.assertNotIn("test: resolve dialogue run batch 2", subjects)
 
