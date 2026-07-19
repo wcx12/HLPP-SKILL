@@ -35,3 +35,6 @@ Counts are derived only from event rows. After Architecture v3 activation, only 
 | A027 | P4-baseline-R1-retry-22 | controller-premature-termination+run-audit-semantic-misclassification | 2026-07-19T05:04:35+08:00 | none | d27c602fa3752a74b16ea7c6b21a550a074df5e6a9171d9ddcd90d08328aacfe | [record](A027.md) |
 | A028 | P4-baseline-R1-retry-23 | controller-premature-termination+run-audit-semantic-misclassification | 2026-07-19T05:12:06+08:00 | none | b6fc9e19b3cd622a505526d15c563107e120d51e08dc9c05562ed7de719d76ba | [record](A028.md) |
 | A029 | P4-skill-R2 | gate-before-protected-disclosure+review-evidence-hash/capture-deviation | 2026-07-19T11:36:00+08:00 | none | 70b013cf3008985486c2a6188f2f9b1681b7e85fb14923cc3ec9afc1d2ae408f | [record](A029.md) |
+| A030 | P6-skill-R1 | initialization-contract-deviation | 2026-07-19T14:15:42+08:00 | none | a6095901fb77c05701354d6693122232159762f73394cf9d6a31ee9ba2b5f964 | [record](A030.md) |
+| A031 | P6-skill-R1-retry-1 | continued-after-stop | 2026-07-19T15:12:15+08:00 | none | d5d9002f3db683313e82bf5682eed5dc19ca5da6f26c32f988d7a205b6c8f987 | [record](A031.md) |
+| A032 | P5-baseline-R2 | actual-agent-id-ordinal-deviation | 2026-07-19T17:08:00+08:00 | none | 6a6af6fbe170ed8378ffa541c3032c25b8ad7dda1e781c8d30d75b55579d597e | [record](A032.md) |
