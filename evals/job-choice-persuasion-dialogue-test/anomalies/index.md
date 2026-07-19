@@ -38,3 +38,4 @@ Counts are derived only from event rows. After Architecture v3 activation, only 
 | A030 | P6-skill-R1 | initialization-contract-deviation | 2026-07-19T14:15:42+08:00 | none | a6095901fb77c05701354d6693122232159762f73394cf9d6a31ee9ba2b5f964 | [record](A030.md) |
 | A031 | P6-skill-R1-retry-1 | continued-after-stop | 2026-07-19T15:12:15+08:00 | none | d5d9002f3db683313e82bf5682eed5dc19ca5da6f26c32f988d7a205b6c8f987 | [record](A031.md) |
 | A032 | P5-baseline-R2 | actual-agent-id-ordinal-deviation | 2026-07-19T17:08:00+08:00 | none | 6a6af6fbe170ed8378ffa541c3032c25b8ad7dda1e781c8d30d75b55579d597e | [record](A032.md) |
+| A033 | P4-baseline-R2 | continued-after-stop+review-input-projection-deviation | 2026-07-19T18:18:00+08:00 | none | 7620da81ff1853778d65b26a2c91efbf1ea3a185c2d30fd5bd2b3bc465bcb18e | [record](A033.md) |
