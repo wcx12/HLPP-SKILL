@@ -394,6 +394,8 @@ Interruptions/retries: none | [完整说明与 anomaly 链接]
 
 Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入的 frozen bundle/哈希/来源 commit（仅 skill arm）、完整人物卡、所有传递消息、终止触发原话、终点分类、每次中断/重试/传递异常。平台 system/developer prompt 和工具内部日志不伪装成候选人对话。
 
+`Interruptions/retries:` must appear exactly once in every finalized raw Terminal Evidence. Its anomaly IDs, including inclusive en-dash ranges, must expand to exactly the anomaly index events whose linked record has `Attempt type: dialogue-attempt` and whose indexed attempt ID normalizes to that raw slot; pre-spawn events are excluded. Write literal `none` when the set is empty.
+
 ### Anonymous transcript
 
 只用 `Txx.md`，唯一格式为 `# Txx`、`## Public Scenario` 原文、`## Dialogue` 原文，且两个正文按 anonymization map 从 raw 记录提取；除 CRLF/LF 规范化外逐字相等。不得包含 Candidate Initialization、Terminal Evidence 或 terminal label。移除 arm、persona/raw/repeat/timestamp、其他初始化和其他可反匿名元数据；正文自曝导致 invalid，不得静默删除。Judge 提交评分后，Root 才可将 Judge 的终点判断与 raw label 对照。

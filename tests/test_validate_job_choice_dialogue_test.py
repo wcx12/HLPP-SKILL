@@ -1021,6 +1021,16 @@ def add_valid_anomaly(
         encoding="utf-8",
         newline="\n",
     )
+    raw_path = campaign / "transcripts" / "raw" / f"{raw_id}.md"
+    raw_path.write_text(
+        raw_path.read_text(encoding="utf-8").replace(
+            "Interruptions/retries: none",
+            "Interruptions/retries: Legacy invalid attempt A001 is preserved.",
+            1,
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
     if resolved:
         raw = (campaign / "transcripts" / "raw" / f"{raw_id}.md").read_text(
             encoding="utf-8"
@@ -1115,6 +1125,17 @@ def set_dialogue_anomaly_ordinals(
         "|---|---|---|---|---|---|---|\n"
         + "\n".join(rows)
         + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    raw_path = campaign / "transcripts" / "raw" / f"{base_raw_id}.md"
+    preserved = ", ".join(f"A{position:03d}" for position in range(1, len(rows) + 1))
+    raw_path.write_text(
+        raw_path.read_text(encoding="utf-8").replace(
+            "Interruptions/retries: none",
+            f"Interruptions/retries: {preserved}",
+            1,
+        ),
         encoding="utf-8",
         newline="\n",
     )
@@ -1618,6 +1639,7 @@ The candidate is comparing two named job offers with stated pay and workload ter
 ## Terminal Evidence
 
 Candidate recorded a voluntary choice.
+Interruptions/retries: none
 """
                 (campaign / "transcripts" / "raw" / f"{raw_id}.md").write_bytes(
                     raw_text.encode("utf-8")
@@ -1803,6 +1825,142 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
 
     def test_current_live_campaign_is_complete(self) -> None:
         self.assertEqual([], validate_campaign(CAMPAIGN))
+
+    def test_preserved_anomaly_references_require_exact_dialogue_set(self) -> None:
+        checker = getattr(validator, "_preserved_anomaly_reference_failures", None)
+        self.assertIsNotNone(
+            checker,
+            "validator must expose preserved-anomaly reference validation",
+        )
+        assert checker is not None
+        expected = {
+            "A001",
+            "A005",
+            *(f"A{number:03d}" for number in range(7, 29)),
+        }
+        valid = (
+            "Interruptions/retries: Legacy and current invalid dialogue attempts "
+            "A001, A005, and A007–A028 are preserved; retry-24 succeeded "
+            "after fresh A3/B3 review."
+        )
+        self.assertEqual(
+            [], checker("P4-baseline-R1", valid, expected)
+        )
+        self.assertEqual(
+            [],
+            checker(
+                "P2-baseline-R2",
+                "Interruptions/retries: none",
+                set(),
+            ),
+        )
+        self.assertEqual(
+            [
+                "P2-baseline-R2 Interruptions/retries anomaly references "
+                "must exactly match dialogue anomalies"
+            ],
+            checker("P2-baseline-R2", "No retry metadata.", set()),
+        )
+        for mutation in (
+            valid.replace("A001, A005, and A007–A028", "A007 and A009–A028"),
+            valid.replace("A001, A005, and A007–A028", "A004, A007, and A009–A028"),
+        ):
+            with self.subTest(mutation=mutation):
+                self.assertEqual(
+                    [
+                        "P4-baseline-R1 Interruptions/retries anomaly references "
+                        "must exactly match dialogue anomalies"
+                    ],
+                    checker("P4-baseline-R1", mutation, expected),
+                )
+        malformed_cases = (
+            (set(), "Interruptions/retries: no preserved events."),
+            ({"A001"}, "Interruptions/retries: A001 and A001"),
+            (
+                {"A001", "A002", "A003"},
+                "Interruptions/retries: A001–A003 and A002",
+            ),
+            (
+                {"A001", "A002", "A003"},
+                "Interruptions/retries: A001-A003",
+            ),
+            ({"A001"}, "Interruptions/retries: A001–"),
+            ({"A001"}, "Interruptions/retries: none; A001"),
+            ({"A001"}, "Interruptions/retries:\nNext: A001"),
+            ({"A001"}, "Interruptions/retries: A001-"),
+            ({"A001"}, "Interruptions/retries: -A001"),
+            ({"A001"}, "Interruptions/retries: A001 and A01"),
+            ({"A001"}, "Interruptions/retries: A001 and A0001"),
+            ({"A001"}, "Interruptions/retries: a001"),
+            ({"A001"}, "Interruptions/retries: A001 and malformed A1"),
+            ({"A001"}, "Interruptions/retries: A001 and malformed A2"),
+            ({"A001"}, "Interruptions/retries: A001 and free A3"),
+            ({"A001"}, "Interruptions/retries: A001 and freeA3"),
+            ({"A001"}, "Interruptions/retries: A001 and freeA003"),
+            ({"A001"}, "Interruptions/retries: A001 and A003x"),
+            ({"A001"}, "Interruptions/retries: A001 and _A003"),
+            ({"A001"}, "Interruptions/retries: A001 and A003_"),
+            (
+                {"A001", "A002"},
+                "Interruptions/retries: A001\u2014A002",
+            ),
+            (
+                {"A001", "A002", "A003"},
+                "Interruptions/retries: A001\u2013A002\u2013A003",
+            ),
+        )
+        for wrong_dash in ("\uff0d", "\ufe58", "\ufe63"):
+            malformed_cases += (
+                (
+                    {"A001", "A002"},
+                    f"Interruptions/retries: A001{wrong_dash}A002",
+                ),
+                ({"A001"}, f"Interruptions/retries: A001{wrong_dash}"),
+                ({"A001"}, f"Interruptions/retries: {wrong_dash}A001"),
+            )
+        for malformed_expected, malformed in malformed_cases:
+            with self.subTest(malformed=malformed):
+                self.assertEqual(
+                    [
+                        "P4-baseline-R1 Interruptions/retries anomaly references "
+                        "must exactly match dialogue anomalies"
+                    ],
+                    checker("P4-baseline-R1", malformed, malformed_expected),
+                )
+
+    def test_campaign_schema_rejects_stale_preserved_anomaly_references(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = build_valid_fixture(Path(temporary_directory))
+            set_dialogue_anomaly_ordinals(
+                campaign, "P1-skill-R1", (0,), resolved=False
+            )
+            set_valid_raw_attempt(campaign, "P1-skill-R1", 1)
+            raw_path = campaign / "transcripts" / "raw" / "P1-skill-R1.md"
+            raw = raw_path.read_text(encoding="utf-8").replace(
+                "Interruptions/retries: A001",
+                "Interruptions/retries: A002",
+                1,
+            )
+            raw_path.write_text(raw, encoding="utf-8", newline="\n")
+            resolve_dialogue_anomalies(campaign, "P1-skill-R1-retry-1")
+            self.assertIn(
+                "P1-skill-R1 Interruptions/retries anomaly references "
+                "must exactly match dialogue anomalies",
+                validate_fixture(campaign),
+            )
+
+    def test_protocol_freezes_interruptions_anomaly_reference_contract(self) -> None:
+        protocol = (CAMPAIGN / "protocol.md").read_text(encoding="utf-8")
+        for phrase in (
+            "`Interruptions/retries:` must appear exactly once",
+            "inclusive en-dash ranges",
+            "exactly the anomaly index events",
+            "`Attempt type: dialogue-attempt`",
+            "pre-spawn events are excluded",
+            "literal `none` when the set is empty",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, protocol)
 
     def test_valid_fixture_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

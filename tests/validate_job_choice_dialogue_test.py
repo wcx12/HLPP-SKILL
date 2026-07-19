@@ -6,6 +6,7 @@ import math
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -834,6 +835,84 @@ def _attempt_identity(raw_attempt_id: str) -> tuple[str, int] | None:
     return match.group(1), int(match.group(2) or 0)
 
 
+def _preserved_anomaly_reference_failures(
+    raw_id: str,
+    terminal_evidence: str,
+    expected_anomaly_ids: set[str],
+) -> list[str]:
+    lines = re.findall(
+        r"(?m)^Interruptions/retries:[ \t]*(.*?)[ \t]*$",
+        terminal_evidence,
+    )
+    if not lines:
+        return [
+            f"{raw_id} Interruptions/retries anomaly references "
+            "must exactly match dialogue anomalies"
+        ]
+
+    failure = [
+        f"{raw_id} Interruptions/retries anomaly references "
+        "must exactly match dialogue anomalies"
+    ]
+    if len(lines) != 1:
+        return failure
+    body = lines[0].strip()
+    if not expected_anomaly_ids:
+        return [] if body == "none" else failure
+    if re.search(r"\bnone\b", body, re.IGNORECASE):
+        return failure
+    anomaly_scan_body = re.sub(r"\bA3/B3\b", "", body)
+    for match in re.finditer(r"[Aa]\d+", anomaly_scan_body):
+        token = match.group(0)
+        before = anomaly_scan_body[match.start() - 1 : match.start()]
+        after = anomaly_scan_body[match.end() : match.end() + 1]
+        if (
+            re.fullmatch(r"A\d{3}", token) is None
+            or bool(before and re.fullmatch(r"[A-Za-z0-9_]", before))
+            or bool(after and re.fullmatch(r"[A-Za-z0-9_]", after))
+        ):
+            return failure
+    for index, character in enumerate(body):
+        if character == "–":
+            continue
+        if unicodedata.category(character) == "Pd" or character == "−":
+            left = body[:index].rstrip(" \t")
+            right = body[index + 1 :].lstrip(" \t")
+            if re.search(r"\bA\d{3}$", left) or re.match(r"A\d{3}\b", right):
+                return failure
+
+    compact = re.sub(r"[ \t]*–[ \t]*", "–", body)
+    if compact.count("–") != len(
+        re.findall(r"\bA\d{3}–A\d{3}\b", compact)
+    ):
+        return failure
+    if re.search(r"\bA\d{3}–(?!A\d{3}\b)|(?<!A\d{3})–A\d{3}\b", compact):
+        return failure
+
+    actual_anomaly_ids: set[str] = set()
+    malformed_range = False
+    tokens = re.findall(r"\bA\d{3}(?:–A\d{3})?\b", compact)
+    for token in tokens:
+        endpoints = token.split("–")
+        start = int(endpoints[0][1:])
+        end = int(endpoints[-1][1:])
+        if start > end:
+            malformed_range = True
+            continue
+        for number in range(start, end + 1):
+            anomaly_id = f"A{number:03d}"
+            if anomaly_id in actual_anomaly_ids:
+                malformed_range = True
+            actual_anomaly_ids.add(anomaly_id)
+
+    if (
+        malformed_range
+        or actual_anomaly_ids != expected_anomaly_ids
+    ):
+        return failure
+    return []
+
+
 def _expected_attempt_task_name(role: str, raw_id: str, ordinal: int) -> str:
     normalized_raw_id = raw_id.lower().replace("-", "_")
     attempt_suffix = "attempt_1" if ordinal == 0 else f"retry_{ordinal}"
@@ -1529,6 +1608,7 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     raw_frontmatters: dict[str, dict[str, str]] = {}
     raw_attempt_ids: dict[str, str] = {}
     attempt_id_to_raw_id: dict[str, str] = {}
+    raw_terminal_evidence: dict[str, str] = {}
     actual_agent_ids: list[str] = []
     raw_actual_agent_ids: dict[str, tuple[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
@@ -1576,6 +1656,8 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 failures.append(f"{raw_id} missing required section: {heading}")
             elif not body.strip():
                 failures.append(f"{raw_id} required section is empty: {heading}")
+            elif heading == "## Terminal Evidence":
+                raw_terminal_evidence[raw_id] = body
 
         persuasion_initialization = _between_sections_bytes(
             serialized_raw,
@@ -2601,6 +2683,20 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             failures.append(
                 f"{base_raw_id} failed dialogue attempt ordinals must be unique contiguous 0..N-1 in anomaly index order"
             )
+
+    for raw_id, terminal_evidence in sorted(raw_terminal_evidence.items()):
+        expected_anomaly_ids = {
+            anomaly_id
+            for anomaly_id, (base_raw_id, attempt_type) in anomaly_metadata.items()
+            if base_raw_id == raw_id and attempt_type == "dialogue-attempt"
+        }
+        failures.extend(
+            _preserved_anomaly_reference_failures(
+                raw_id,
+                terminal_evidence,
+                expected_anomaly_ids,
+            )
+        )
 
     resolution_directory = campaign / "anomalies" / "resolutions"
     resolution_index_path = resolution_directory / "index.md"
