@@ -35,3 +35,4 @@
 | R031 | A031 | P6-skill-R1 | P6-skill-R1-retry-2 | 2026-07-19T17:55:00+08:00 | 53d0f7208e3664ef63828e7b20b69da494afa984b50366457be4d7df9c194ad9 | [record](R031.md) |
 | R032 | A032 | P5-baseline-R2 | P5-baseline-R2-retry-1 | 2026-07-19T17:55:00+08:00 | e4d25a3cbfd8fc05a75e5236b77e22485c0ce86ef1078e1e906ee7b3ce73dbe8 | [record](R032.md) |
 | R033 | A033 | P4-baseline-R2 | P4-baseline-R2-retry-1 | 2026-07-19T21:20:29+08:00 | ce78ddd16323fd9ce931d6d362d3deef075edd746962711e0ab03c8f519d767b | [record](R033.md) |
+| R036 | A036 | P6-skill-R2 | P6-skill-R2-retry-1 | 2026-07-20T01:04:25+08:00 | f5bbd0a2cb6d62ffdd4a5f204a959bc5461d246de6b036c2d96309066fea58c9 | [record](R036.md) |
