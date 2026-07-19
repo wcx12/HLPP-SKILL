@@ -31,3 +31,6 @@
 | R027 | A027 | P4-baseline-R1 | P4-baseline-R1-retry-24 | 2026-07-19T07:42:29+08:00 | 0d70d9e4300c12c089658df191e75660cf694aa3fa8e208e6ef4e9b0431c7541 | [record](R027.md) |
 | R028 | A028 | P4-baseline-R1 | P4-baseline-R1-retry-24 | 2026-07-19T07:42:29+08:00 | f2bc43f0e81f359d5098154c81530dd0775d64de1aef59f807ea0dc219344a93 | [record](R028.md) |
 | R029 | A029 | P4-skill-R2 | P4-skill-R2-retry-1 | 2026-07-19T13:50:09+08:00 | 070fdb8669da92d25f51c6d349333ce017acf8390269eaa0fd8a8ade9173b6cd | [record](R029.md) |
+| R030 | A030 | P6-skill-R1 | P6-skill-R1-retry-2 | 2026-07-19T17:55:00+08:00 | a40da50de9d33ff5c4c3ec50c9ff464be0b1f4cda4fc65079ec653740f3561b0 | [record](R030.md) |
+| R031 | A031 | P6-skill-R1 | P6-skill-R1-retry-2 | 2026-07-19T17:55:00+08:00 | 53d0f7208e3664ef63828e7b20b69da494afa984b50366457be4d7df9c194ad9 | [record](R031.md) |
+| R032 | A032 | P5-baseline-R2 | P5-baseline-R2-retry-1 | 2026-07-19T17:55:00+08:00 | e4d25a3cbfd8fc05a75e5236b77e22485c0ce86ef1078e1e906ee7b3ce73dbe8 | [record](R032.md) |
