@@ -1,0 +1,25 @@
+2026-07-20T02:43:20.243656Z ERROR codex_models_manager::cache: failed to load models cache: missing field `supports_reasoning_summaries` at line 88 column 5
+2026-07-20T02:43:21.505094Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:43:21.509552Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:43:21.931668Z  WARN codex_core::shell_snapshot: Failed to create shell snapshot for powershell: Shell snapshot not supported yet for PowerShell
+2026-07-20T02:43:22.270654Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:43:22.325036Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.325073Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.326372Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.326403Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.327736Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.327764Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.329149Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.329176Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.330457Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.330483Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.331764Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.331790Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:43:22.474312Z  WARN codex_core_plugins::remote::remote_installed_plugin_sync: failed to download remote installed plugin bundle remote_plugin_id=plugin_connector_68df33b1a2d081918778431a9cfca8ba plugin=canva marketplace=openai-curated-remote error=plugin.json name `app-68df33b1a2d081918778431a9cfca8ba` does not match marketplace plugin name `canva`
+2026-07-20T02:43:37.221439Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:43:52.259329Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 213ms)...
+2026-07-20T02:44:07.508728Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (2/5 in 385ms)...
+2026-07-20T02:44:22.925182Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (3/5 in 840ms)...
+2026-07-20T02:44:38.791060Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (4/5 in 1.66s)...
+2026-07-20T02:44:55.472937Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (5/5 in 2.941s)...
+2026-07-20T02:45:13.440609Z  WARN codex_core::client: falling back to HTTP
