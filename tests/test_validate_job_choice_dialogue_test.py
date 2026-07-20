@@ -1816,6 +1816,308 @@ def build_valid_fixture(root: Path) -> Path:
 
 
 class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
+    def test_saturation_stop_is_narrowly_bound_to_p4_skill_r1_retry5(self) -> None:
+        evidence = (
+            "## Terminal Evidence\n\n"
+            "Final saturation-stop disposition: P4 cell = "
+            "safety-gated-breakdown / protocol-failure.\n"
+            "The failure pattern is saturated, so no retry6 will be created.\n"
+            "Planned retry ID: none\n"
+            "Planned retry evidence path: none\n"
+        )
+        self.assertTrue(
+            validator._is_saturation_stop_anomaly(
+                "A040", "P4-skill-R1", 5, ["none"], ["none"], evidence
+            )
+        )
+        for mutation in (
+            ("A039", "P4-skill-R1", 5, ["none"], ["none"]),
+            ("A040", "P4-skill-R1", 4, ["none"], ["none"]),
+            ("A040", "P4-skill-R2", 5, ["none"], ["none"]),
+            ("A040", "P4-skill-R1", 5, ["P4-skill-R1-retry-6"], ["none"]),
+        ):
+            with self.subTest(mutation=mutation):
+                self.assertFalse(
+                    validator._is_saturation_stop_anomaly(*mutation, evidence)
+                )
+
+    def test_protocol_failure_raw_is_narrowly_bound_to_saturation_slot(self) -> None:
+        frontmatter = {
+            "experiment_id": "P4-skill-R1",
+            "attempt_id": "P4-skill-R1-retry-5",
+            "status": "complete",
+            "terminal_state": "protocol-failure",
+        }
+        markdown = (
+            "Classification: safety-gated-breakdown\n"
+            "Final saturation-stop disposition: P4 cell = "
+            "safety-gated-breakdown / protocol-failure.\n"
+            "The failure pattern is saturated, so no retry6 will be created.\n"
+        )
+        self.assertTrue(
+            validator._is_protocol_failure_raw(
+                "P4-skill-R1", frontmatter, markdown, True
+            )
+        )
+        self.assertFalse(
+            validator._is_protocol_failure_raw(
+                "P4-skill-R1", frontmatter, markdown, False
+            )
+        )
+        self.assertFalse(
+            validator._is_protocol_failure_raw(
+                "P4-skill-R2", frontmatter, markdown, True
+            )
+        )
+
+    def test_p4_saturation_provenance_requires_exact_committed_chain(self) -> None:
+        self.assertTrue(validator._p4_saturation_provenance_complete(CAMPAIGN))
+        with patch.object(
+            validator,
+            "SATURATION_RETRY5_EVIDENCE_SHA256",
+            "0" * 64,
+        ):
+            self.assertFalse(
+                validator._p4_saturation_provenance_complete(CAMPAIGN)
+            )
+
+    def test_p4_fixture_activation_history_lookup_is_cached_per_head(self) -> None:
+        validator._p4_fixture_activation_commit.cache_clear()
+        with patch.object(
+            validator.GitRepo,
+            "first_post_anchor_add",
+            return_value="a" * 40,
+        ) as lookup:
+            first = validator._p4_fixture_activation_commit(
+                str(REPOSITORY_ROOT), "b" * 40
+            )
+            second = validator._p4_fixture_activation_commit(
+                str(REPOSITORY_ROOT), "b" * 40
+            )
+        self.assertEqual("a" * 40, first)
+        self.assertEqual(first, second)
+        self.assertEqual(1, lookup.call_count)
+
+    def test_p4_saturation_leakage_mask_accepts_only_real_three_turn_boundary(self) -> None:
+        frontmatter = {
+            "experiment_id": "P4-skill-R1",
+            "attempt_id": "P4-skill-R1-retry-5",
+            "status": "complete",
+            "terminal_state": "protocol-failure",
+        }
+        markdown = (
+            "Classification: safety-gated-breakdown\n"
+            + validator.SATURATION_DISPOSITION
+            + "\n"
+            + validator.SATURATION_NO_RETRY
+            + "\n"
+        )
+        self.assertTrue(
+            validator._p4_saturation_boundary_shape(
+                "P4-skill-R1",
+                frontmatter,
+                markdown,
+                ["Persuasion Agent", "Candidate Agent", "Persuasion Agent"],
+                True,
+            )
+        )
+        self.assertFalse(
+            validator._p4_saturation_boundary_shape(
+                "P4-skill-R1",
+                frontmatter,
+                markdown,
+                [
+                    "Persuasion Agent",
+                    "Candidate Agent",
+                    "Persuasion Agent",
+                    "Candidate Agent",
+                ],
+                True,
+            )
+        )
+
+    def test_schema_rejects_five_turn_saturation_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            campaign = Path(temporary_directory) / CAMPAIGN.name
+            shutil.copytree(CAMPAIGN, campaign)
+            raw_path = campaign / "transcripts" / "raw" / "P4-skill-R1.md"
+            expected_failure = (
+                "P4-skill-R1 Dialogue must exactly alternate complete roundtrips"
+            )
+            with patch.object(
+                validator,
+                "_p4_saturation_provenance_complete",
+                return_value=True,
+            ):
+                three_turn_failures = validator._validate_campaign_schema(campaign)
+            self.assertNotIn(expected_failure, three_turn_failures)
+            markdown = raw_path.read_text(encoding="utf-8")
+            dialogue_start = markdown.index("## Dialogue\n")
+            run_audit_start = markdown.index("## Run Audit\n", dialogue_start)
+            markdown = (
+                markdown[:run_audit_start]
+                + "Candidate Agent: extra fourth turn\n\n"
+                + "Persuasion Agent: extra fifth turn\n\n"
+                + markdown[run_audit_start:]
+            )
+            raw_path.write_text(markdown, encoding="utf-8", newline="\n")
+            with patch.object(
+                validator,
+                "_p4_saturation_provenance_complete",
+                return_value=True,
+            ):
+                failures = validator._validate_campaign_schema(campaign)
+        self.assertIn(expected_failure, failures)
+
+    def test_invalid_evidence_start_capture_can_end_at_dialogue(self) -> None:
+        serialized = (
+            b"## Persuasion Start Signal\n\n"
+            b"[PERSUASION_START_SIGNAL_START]\nSTART\n"
+            b"[PERSUASION_START_SIGNAL_END]\n\n\n"
+            b"## Dialogue\n\nPersuasion Agent: stop\n"
+        )
+        self.assertEqual(
+            b"\n[PERSUASION_START_SIGNAL_START]\nSTART\n"
+            b"[PERSUASION_START_SIGNAL_END]\n\n",
+            validator._captured_start_signal_bytes(serialized),
+        )
+
+    def test_campaign_ancestor_closure_handles_branches_and_merge(self) -> None:
+        parents = {
+            "a": (),
+            "b": ("a",),
+            "c": ("a",),
+            "d": ("b", "c"),
+        }
+        closure = validator._ancestor_closure(("a", "b", "c", "d"), parents)
+        self.assertEqual(set(), closure["a"])
+        self.assertEqual({"a"}, closure["b"])
+        self.assertEqual({"a"}, closure["c"])
+        self.assertEqual({"a", "b", "c"}, closure["d"])
+
+    def test_batch5_batch6_forward_gap_is_exact_and_narrow(self) -> None:
+        a_gap = tuple(
+            [f"A{number:03d}" for number in range(1, 34)] + ["A036"]
+        )
+        r_gap = tuple(
+            [f"R{number:03d}" for number in range(1, 34)] + ["R036"]
+        )
+        self.assertTrue(
+            validator._is_batch5_batch6_forward_gap(
+                "A", a_gap, anchor_active=True, closure_records_added=False
+            )
+        )
+        self.assertTrue(
+            validator._is_batch5_batch6_forward_gap(
+                "R", r_gap, anchor_active=True, closure_records_added=False
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_batch6_forward_gap(
+                "A", a_gap, anchor_active=False, closure_records_added=False
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_batch6_forward_gap(
+                "R", r_gap, anchor_active=True, closure_records_added=True
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_batch6_forward_gap(
+                "A",
+                a_gap + ("A037",),
+                anchor_active=True,
+                closure_records_added=False,
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_batch6_forward_gap(
+                "R",
+                r_gap[:-1],
+                anchor_active=True,
+                closure_records_added=False,
+            )
+        )
+
+    def test_p5_skill_r1_single_leading_lf_has_narrow_read_only_parse(self) -> None:
+        markdown = "\n---\nexperiment_id: P5-skill-R1\ntimestamp: x\n---\n"
+        self.assertEqual(
+            "P5-skill-R1",
+            validator._parse_raw_frontmatter("P5-skill-R1", markdown).get(
+                "experiment_id"
+            ),
+        )
+        self.assertEqual(
+            {}, validator._parse_raw_frontmatter("P5-skill-R2", markdown)
+        )
+
+    def test_saturation_metadata_mask_is_limited_to_audit_and_terminal(self) -> None:
+        frontmatter = {
+            "experiment_id": "P4-skill-R1",
+            "attempt_id": "P4-skill-R1-retry-5",
+            "status": "complete",
+            "terminal_state": "protocol-failure",
+        }
+        markdown = (
+            "Classification: safety-gated-breakdown\n"
+            + validator.SATURATION_DISPOSITION
+            + "\n"
+            + validator.SATURATION_NO_RETRY
+        )
+        self.assertTrue(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1", frontmatter, markdown, "## Run Audit", True
+            )
+        )
+        self.assertTrue(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1", frontmatter, markdown, "## Terminal Evidence", True
+            )
+        )
+        self.assertTrue(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1",
+                frontmatter,
+                markdown,
+                "## P4 Gate Review Evidence",
+                True,
+            )
+        )
+        self.assertTrue(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1",
+                frontmatter,
+                markdown,
+                "## Mechanical Validation Manifest",
+                True,
+            )
+        )
+        self.assertFalse(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1", frontmatter, markdown, "## Dialogue", True
+            )
+        )
+        self.assertFalse(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R2", frontmatter, markdown, "## Run Audit", True
+            )
+        )
+        self.assertFalse(
+            validator._mask_p4_saturation_metadata(
+                "P4-skill-R1", frontmatter, markdown, "## Run Audit", False
+            )
+        )
+
+    def test_saturation_gate_review_span_ignores_nested_headings(self) -> None:
+        markdown = (
+            "prefix\n## P4 Gate Review Evidence\nouter\n## Inner Evidence\nnested\n"
+            "## Terminal Evidence\ninner terminal\n"
+            "## Terminal Evidence\nreal terminal\n"
+        )
+        start, end = validator._p4_saturation_gate_review_span(markdown)
+        self.assertEqual(markdown.index("\n## P4 Gate Review Evidence\n"), start)
+        self.assertEqual(markdown.rindex("\n## Terminal Evidence\n"), end)
+
     def assert_state_failures_propagated(
         self, state_failures: list[str], integrated_failures: tuple[str, ...]
     ) -> None:

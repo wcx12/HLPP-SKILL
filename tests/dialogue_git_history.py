@@ -115,11 +115,78 @@ class GitRepo:
             return None
         return self.text("rev-parse", f"{commit}:{relative_path}")
 
+    def batch_blobs(
+        self, specs: tuple[tuple[str, str], ...]
+    ) -> dict[tuple[str, str], bytes | None]:
+        """Read many immutable tree blobs through one cat-file process."""
+        if not specs:
+            return {}
+        encoded_specs: list[bytes] = []
+        for commit, relative_path in specs:
+            if "\n" in commit or "\n" in relative_path or "\0" in relative_path:
+                raise ValueError("batch blob specs must not contain newline or NUL")
+            encoded_specs.append(f"{commit}:{relative_path}".encode("utf-8"))
+        completed = subprocess.run(
+            ["git", "cat-file", "--batch"],
+            cwd=self.root,
+            env=self.audit_environment(),
+            input=b"\n".join(encoded_specs) + b"\n",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise GitCommandError(
+                ("cat-file", "--batch"), completed.returncode, completed.stderr
+            )
+        output = completed.stdout
+        cursor = 0
+        blobs: dict[tuple[str, str], bytes | None] = {}
+        for spec in specs:
+            header_end = output.find(b"\n", cursor)
+            if header_end < 0:
+                raise ValueError("truncated git cat-file batch header")
+            header = output[cursor:header_end]
+            cursor = header_end + 1
+            if header.endswith(b" missing"):
+                blobs[spec] = None
+                continue
+            fields = header.split()
+            if len(fields) != 3 or fields[1] != b"blob":
+                raise ValueError("unexpected git cat-file batch object")
+            size = int(fields[2])
+            end = cursor + size
+            if end >= len(output) or output[end:end + 1] != b"\n":
+                raise ValueError("truncated git cat-file batch blob")
+            blobs[spec] = output[cursor:end]
+            cursor = end + 1
+        if cursor != len(output):
+            raise ValueError("unexpected trailing git cat-file batch output")
+        return blobs
+
     def index_blob(self, relative_path: str) -> bytes | None:
         staged_entry = self.bytes("ls-files", "--stage", "-z", "--", relative_path)
         if not staged_entry:
             return None
         return self.bytes("cat-file", "blob", f":{relative_path}")
+
+    def index_blob_oids(self) -> dict[str, str]:
+        """Return stage-zero index paths and object IDs in one read."""
+        raw = self.bytes("ls-files", "--stage", "-z")
+        result: dict[str, str] = {}
+        for entry in raw.split(b"\0"):
+            if not entry:
+                continue
+            metadata, separator, path_bytes = entry.partition(b"\t")
+            fields = metadata.split()
+            if separator != b"\t" or len(fields) != 3:
+                raise ValueError("unexpected git ls-files --stage record")
+            _, oid, stage = fields
+            if stage != b"0":
+                continue
+            path = path_bytes.decode("utf-8", errors="strict")
+            result[path] = oid.decode("ascii")
+        return result
 
     def is_ancestor(self, older: str, newer: str = "HEAD") -> bool:
         completed = subprocess.run(
@@ -159,10 +226,10 @@ class GitRepo:
     def path_versions(
         self, anchor: str, relative_path: str, head: str = "HEAD"
     ) -> tuple[tuple[str, bytes | None], ...]:
-        return tuple(
-            (commit, self.blob(commit, relative_path))
-            for commit in self.ancestry_commits(anchor, head)
-        )
+        commits = self.ancestry_commits(anchor, head)
+        specs = tuple((commit, relative_path) for commit in commits)
+        blobs = self.batch_blobs(specs)
+        return tuple((commit, blobs[(commit, relative_path)]) for commit in commits)
 
     def first_post_anchor_add(
         self, anchor: str, relative_path: str, head: str = "HEAD"

@@ -108,8 +108,24 @@ class DialogueGitHistoryTests(unittest.TestCase):
                 run_git(root, "rev-parse", f"{commit}:campaign/exact.bin"),
                 repo.blob_oid(commit, "campaign/exact.bin"),
             )
+            self.assertEqual(
+                run_git(root, "rev-parse", f"{commit}:campaign/exact.bin"),
+                repo.index_blob_oids()["campaign/exact.bin"],
+            )
             self.assertIsNone(repo.blob(commit, "campaign/missing.md"))
             self.assertIsNone(repo.blob_oid(commit, "campaign/missing.md"))
+            self.assertEqual(
+                {
+                    (commit, "campaign/exact.bin"): expected,
+                    (commit, "campaign/missing.md"): None,
+                },
+                repo.batch_blobs(
+                    (
+                        (commit, "campaign/exact.bin"),
+                        (commit, "campaign/missing.md"),
+                    )
+                ),
+            )
             with self.assertRaises(GitCommandError):
                 repo.blob("0" * 40, "campaign/exact.bin")
             with self.assertRaises(GitCommandError):

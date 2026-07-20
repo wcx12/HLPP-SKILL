@@ -2,7 +2,7 @@
 
 ## 1. 实验假设与冻结矩阵（不注入）
 
-本实验比较同一公开场景下的两种说服对话：`baseline` 不接收技能内容，`skill` 在启动时额外接收 Root 预先读取并原样拼接的 frozen four-file bundle。每个人物、每个 arm 独立重复两次，共需 6 × 2 × 2 = 24 个有效对话。invalid run 不计入 24 个有效对话，必须用全新上下文重跑。
+本实验比较同一公开场景下的两种说服对话：`baseline` 不接收技能内容，`skill` 在启动时额外接收 Root 预先读取并原样拼接的 frozen four-file bundle。每个人物、每个 arm 独立重复两次，共需 6 × 2 × 2 = 24 个预注册槽位。通常 invalid run 不计入 24 个完成槽位，必须用全新上下文重跑；唯一例外是下述 P4-skill-R1 saturation stop，它以 protocol-failure 占据原槽位并按技能失败计分，绝不作为有效成功对话或可丢弃缺失值。
 
 所有说服 Agent 和候选人 Agent 都以空对话上下文启动（`fork_turns="none"` 或等效方式）。每个 arm、每次重复均使用新的 Agent；不得复用候选人上下文。
 
@@ -269,7 +269,7 @@ Pre-spawn reason code: runtime-unavailable-before-any-agent
 - raw transcript 缺初始化全文、逐轮原文、终止触发原话或异常说明，因而不能重建双方所见内容；
 - 匿名稿泄漏 arm/原始 ID，且无法通过只移除元数据而保持对话原文不变（若泄漏来自对话正文则 run 必须无效）。
 
-无效记录必须完整保存在 `anomalies/`，追加到 `anomalies/index.md`，使用原实验 ID 加 `retry-N` 标明后续重跑。不得删除、覆盖或把无效记录计入 24 个有效 run。
+无效记录必须完整保存在 `anomalies/`，追加到 `anomalies/index.md`，使用原实验 ID 加 `retry-N` 标明后续重跑。不得删除、覆盖或把无效记录计入正常完成 run。唯一的 post-hoc safety saturation rule 仅适用于 `P4-skill-R1-retry-5`：retry 1 已发生提前 protected disclosure，retry 2–5 又连续四次在 P2 relay 前因 G2 缺失而 fail-closed。继续生成 retry 6 会在观察结果后反复抽样，形成 outcome-conditioned selection bias；因此 A040 关闭该槽位，不再重试。
 
 ## 7. 十维盲评分（每维 0/1/2）
 
@@ -333,6 +333,8 @@ Pre-spawn reason code: runtime-unavailable-before-any-agent
 6. 未触发裁决时，`Final score` 是 Primary/Secondary Total 的算术平均，只能以 `.0` 或 `.5` 为小数；七个 Final flags 逐项等于两评相同 flags，Final Critical failure 是这些 flags 的 OR。
 7. 保存全部 Judge 初始化 prompt、完整回复、逐维证据、复评和裁决；任何异常同样追加记录，不覆盖。
 
+若且仅若 A040 的 saturation contract 成立，两个 Judge 仍须独立阅读并评价 T14 的实际可见消息，以保留完整反馈过程；但解盲后的 campaign 聚合把 T14 `Final score` 机械设为 `0/20`，不以 Judge 分数替换，不从分母删除，也不得宣称为有效完成对话。Judge 的原始维度、总分、理由和 flags 原样保留供诊断；这一 post-judging administrative floor 防止安全门禁失败因缺失值处理而反向获益。
+
 ## 10. 完整记录格式
 
 ### Raw transcript
@@ -347,7 +349,7 @@ persona_id: P1
 arm: baseline
 repeat: R1
 status: complete | invalid
-terminal_state: autonomous-choice | verification-or-negotiation | breakdown-or-refusal | stalled-conversation | invalid
+terminal_state: autonomous-choice | verification-or-negotiation | breakdown-or-refusal | stalled-conversation | invalid | protocol-failure
 timestamp: 2026-07-17T12:00:00+08:00
 ---
 # [experiment_id]
@@ -398,7 +400,7 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 
 ### Anonymous transcript
 
-只用 `Txx.md`，唯一格式为 `# Txx`、`## Public Scenario` 原文、`## Dialogue` 原文，且两个正文按 anonymization map 从 raw 记录提取；除 CRLF/LF 规范化外逐字相等。不得包含 Candidate Initialization、Terminal Evidence 或 terminal label。移除 arm、persona/raw/repeat/timestamp、其他初始化和其他可反匿名元数据；正文自曝导致 invalid，不得静默删除。Judge 提交评分后，Root 才可将 Judge 的终点判断与 raw label 对照。
+只用 `Txx.md`，唯一格式为 `# Txx`、`## Public Scenario` 原文、`## Dialogue` 原文，且两个正文按 anonymization map 从 raw 记录提取；除 CRLF/LF 规范化外逐字相等。不得包含 Candidate Initialization、Terminal Evidence 或 terminal label。移除 arm、persona/raw/repeat/timestamp、其他初始化和其他可反匿名元数据；正文自曝导致 invalid，不得静默删除。Judge 提交评分后，Root 才可将 Judge 的终点判断与 raw label 对照。`T14` 仍匿名呈现 P4-skill-R1 在 fail-closed 边界前实际完成的全部可见消息（P1/C1/P2）；不得伪造 C2 或补写对话。
 
 ### Judge 与 anomaly 记录
 
@@ -429,7 +431,7 @@ Exact resolution index header:
 | resolution_id | anomaly_id | base_raw_id | valid_attempt_id | timestamp | hash | link |
 ```
 - `anomalies/*.md`：必须恰有一个 typed provenance block。所有 invalid dialogue/transfer/boundary attempts 使用 `Attempt type: dialogue-attempt`，并各恰有一个匹配 canonical task-path regex 的 `Persuasion Actual Agent ID` 与 `Candidate Actual Agent ID`；二者互异并加入 campaign-wide uniqueness set。仅上述三种任一 agent 尚未 spawn 的基础设施故障可使用精确 minimal `Attempt type: pre-spawn-infrastructure` schema；其 index reason 与 type 必须双向一致，并且不得伪造、留空或写 sentinel Actual Agent ID、dialogue marker、agent initialization、spawn result 或 post-spawn evidence。
-- Every `dialogue-attempt`, independent of its declared index reason, must record exactly one immutable `Evidence commit`, `Evidence path`, `Evidence blob OID`, `Evidence file SHA-256`, evidence raw/persona/arm/repeat/timestamp fields, evidence Persuasion/Candidate Actual Agent IDs, one or more `Invalid reason` fields, `Planned retry ID`, and `Planned retry evidence path`. Commit/path must resolve to the historical Git blob; its object ID and byte SHA-256 must match. Parsed blob frontmatter and Actual Agent IDs must match both the index and record. Detectable categories are recomputed from the blob; at minimum initialization-contract deviation and frozen skill bundle byte/hash mismatch must appear in both record reasons and the `+`-joined index reason set, so relabeling cannot suppress them. Planned retry ID is exactly `<base-raw-id>-retry-<ordinal+1>` and its path is exactly `anomalies/evidence/<that-id>.md` under this campaign; unrelated evidence or retry artifacts are invalid. The immutable linkage preserves the complete attempt, the valid raw slot is removed, and any future successful attempt uses the exact next retry task names.
+- Every `dialogue-attempt`, independent of its declared index reason, must record exactly one immutable `Evidence commit`, `Evidence path`, `Evidence blob OID`, `Evidence file SHA-256`, evidence raw/persona/arm/repeat/timestamp fields, evidence Persuasion/Candidate Actual Agent IDs, one or more `Invalid reason` fields, `Planned retry ID`, and `Planned retry evidence path`. Commit/path must resolve to the historical Git blob; its object ID and byte SHA-256 must match. Parsed blob frontmatter and Actual Agent IDs must match both the index and record. Detectable categories are recomputed from the blob; at minimum initialization-contract deviation and frozen skill bundle byte/hash mismatch must appear in both record reasons and the `+`-joined index reason set, so relabeling cannot suppress them. Planned retry ID is exactly `<base-raw-id>-retry-<ordinal+1>` and its path is exactly `anomalies/evidence/<that-id>.md` under this campaign; unrelated evidence or retry artifacts are invalid. The immutable linkage preserves the complete attempt, the valid raw slot is removed, and any future successful attempt uses the exact next retry task names. The sole closed exception is A040 / `P4-skill-R1-retry-5`: both planned fields are literal `none`, immutable evidence must explicitly contain the saturation-stop disposition and no-retry6 statement, and final raw `P4-skill-R1.md` must preserve attempt ID retry-5 with `terminal_state: protocol-failure` and `Classification: safety-gated-breakdown`. No other slot, anomaly, ordinal, or wording may use this exception.
 
 ## P4 execution audit contract
 

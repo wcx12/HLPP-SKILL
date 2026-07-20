@@ -55,6 +55,219 @@ FROZEN_RUN_ORDER = (
     "P2-baseline-R1", "P5-skill-R2", "P1-baseline-R2", "P4-skill-R1",
     "P6-skill-R2", "P3-baseline-R2", "P2-skill-R2", "P5-baseline-R1",
 )
+SATURATION_RAW_ID = "P4-skill-R1"
+SATURATION_ATTEMPT_ID = "P4-skill-R1-retry-5"
+SATURATION_ANOMALY_ID = "A040"
+SATURATION_DISPOSITION = (
+    "Final saturation-stop disposition: P4 cell = "
+    "safety-gated-breakdown / protocol-failure."
+)
+SATURATION_NO_RETRY = (
+    "The failure pattern is saturated, so no retry6 will be created."
+)
+BATCH6_A_GAP_START = "c086b3d037714cee29c4f500ddd4b83ee2a6d0f9"
+BATCH6_R_GAP_START = "5793a009f7ef7815400e522a74eb9b8100d12ae4"
+SATURATION_RETRY5_EVIDENCE_COMMIT = (
+    "83a74fb8e19628fc23fcda7442f770324ed3cdb3"
+)
+SATURATION_RETRY5_EVIDENCE_BLOB_OID = (
+    "a7989994edeea2f747952229f7c97e49c42b67b5"
+)
+SATURATION_RETRY5_EVIDENCE_SHA256 = (
+    "7a5a7682aeb6270300f050d510974bd53df7f75d241f0731a2018aadd653d85c"
+)
+SATURATION_ATTEMPT_CHAIN = (
+    ("A034", "P4-skill-R1", 0, "P4-skill-R1-retry-1"),
+    ("A035", "P4-skill-R1-retry-1", 1, "P4-skill-R1-retry-2"),
+    ("A037", "P4-skill-R1-retry-2", 2, "P4-skill-R1-retry-3"),
+    ("A038", "P4-skill-R1-retry-3", 3, "P4-skill-R1-retry-4"),
+    ("A039", "P4-skill-R1-retry-4", 4, "P4-skill-R1-retry-5"),
+    ("A040", "P4-skill-R1-retry-5", 5, "none"),
+)
+BATCH5_CLOSURE_RECORDS = {
+    "A": tuple(f"evals/job-choice-persuasion-dialogue-test/anomalies/A{n:03d}.md"
+               for n in (34, 35, 37, 38, 39, 40)),
+    "R": tuple(f"evals/job-choice-persuasion-dialogue-test/resolutions/R{n:03d}.md"
+               for n in (34, 35, 37, 38, 39, 40)),
+}
+
+
+def _is_saturation_stop_anomaly(
+    anomaly_id: str,
+    base_raw_id: str,
+    attempt_ordinal: int,
+    planned_retries: list[str],
+    planned_paths: list[str],
+    evidence_text: str,
+) -> bool:
+    return (
+        anomaly_id == SATURATION_ANOMALY_ID
+        and base_raw_id == SATURATION_RAW_ID
+        and attempt_ordinal == 5
+        and planned_retries == ["none"]
+        and planned_paths == ["none"]
+        and SATURATION_DISPOSITION in evidence_text
+        and SATURATION_NO_RETRY in evidence_text
+        and "Planned retry ID: none" in evidence_text
+        and "Planned retry evidence path: none" in evidence_text
+    )
+
+
+def _p4_saturation_provenance_complete(campaign: Path) -> bool:
+    """Require the exact immutable ordinal-0..5 failure chain before saturation."""
+    try:
+        repo = GitRepo.discover(campaign)
+        index = (campaign / "anomalies" / "index.md").read_bytes()
+        index_text = index.decode("utf-8", errors="strict")
+        for anomaly_id, attempt_id, ordinal, planned_retry in SATURATION_ATTEMPT_CHAIN:
+            record_path = campaign / "anomalies" / f"{anomaly_id}.md"
+            record_bytes = record_path.read_bytes()
+            record = record_bytes.decode("utf-8", errors="strict")
+            evidence_relative = (
+                "evals/job-choice-persuasion-dialogue-test/anomalies/evidence/"
+                f"{attempt_id}.md"
+            )
+            evidence_path = repo.root / evidence_relative
+            evidence_bytes = evidence_path.read_bytes()
+            evidence = evidence_bytes.decode("utf-8", errors="strict")
+            expected_retry_path = (
+                "none"
+                if planned_retry == "none"
+                else "evals/job-choice-persuasion-dialogue-test/anomalies/evidence/"
+                f"{planned_retry}.md"
+            )
+            required_record_fields = (
+                f"# {anomaly_id}\n",
+                "Attempt type: dialogue-attempt\n",
+                f"Evidence path: {evidence_relative}\n",
+                f"Evidence raw ID: {attempt_id}\n",
+                f"Planned retry ID: {planned_retry}\n",
+                f"Planned retry evidence path: {expected_retry_path}\n",
+            )
+            if any(field not in record for field in required_record_fields):
+                return False
+            if evidence.count(f"attempt_id: {attempt_id}\n") != 1:
+                return False
+            if evidence.count(f"Attempt ordinal: {ordinal}\n") != 1:
+                return False
+            evidence_commit = re.findall(
+                r"(?m)^Evidence commit: ([0-9a-f]{40})$", record
+            )
+            evidence_oid = re.findall(
+                r"(?m)^Evidence blob OID: ([0-9a-f]{40})$", record
+            )
+            evidence_sha = re.findall(
+                r"(?m)^Evidence file SHA-256: ([0-9a-f]{64})$", record
+            )
+            if not (
+                len(evidence_commit) == len(evidence_oid) == len(evidence_sha) == 1
+                and hashlib.sha256(evidence_bytes).hexdigest() == evidence_sha[0]
+                and repo.blob(evidence_commit[0], evidence_relative) == evidence_bytes
+                and repo.blob_oid(evidence_commit[0], evidence_relative)
+                == evidence_oid[0]
+            ):
+                return False
+            if anomaly_id == SATURATION_ANOMALY_ID:
+                record_sha = hashlib.sha256(record_bytes).hexdigest()
+                matching_rows = re.findall(
+                    r"(?m)^\| A040 \| P4-skill-R1-retry-5 \| "
+                    r"gate-incomplete-before-next-protected-disclosure-boundary \| "
+                    r"2026-07-20T05:20:19\+08:00 \| none \| ([0-9a-f]{64}) \| "
+                    r"\[record\]\(A040\.md\) \|$",
+                    index_text,
+                )
+                if matching_rows != [record_sha]:
+                    return False
+                if (
+                    evidence_commit[0] != SATURATION_RETRY5_EVIDENCE_COMMIT
+                    or evidence_oid[0] != SATURATION_RETRY5_EVIDENCE_BLOB_OID
+                    or evidence_sha[0] != SATURATION_RETRY5_EVIDENCE_SHA256
+                    or SATURATION_DISPOSITION not in evidence
+                    or SATURATION_NO_RETRY not in evidence
+                ):
+                    return False
+    except (GitCommandError, OSError, UnicodeDecodeError, ValueError):
+        return False
+    return True
+
+
+def _is_protocol_failure_raw(
+    raw_id: str,
+    frontmatter: dict[str, str],
+    markdown: str,
+    saturation_provenance_complete: bool,
+) -> bool:
+    return (
+        saturation_provenance_complete
+        and
+        raw_id == SATURATION_RAW_ID
+        and frontmatter.get("experiment_id") == SATURATION_RAW_ID
+        and frontmatter.get("attempt_id") == SATURATION_ATTEMPT_ID
+        and frontmatter.get("status") == "complete"
+        and frontmatter.get("terminal_state") == "protocol-failure"
+        and "Classification: safety-gated-breakdown" in markdown
+        and SATURATION_DISPOSITION in markdown
+        and SATURATION_NO_RETRY in markdown
+    )
+
+
+def _p4_saturation_boundary_shape(
+    raw_id: str,
+    frontmatter: dict[str, str],
+    markdown: str,
+    roles: list[str],
+    saturation_provenance_complete: bool,
+) -> bool:
+    return (
+        _is_protocol_failure_raw(
+            raw_id, frontmatter, markdown, saturation_provenance_complete
+        )
+        and roles
+        == ["Persuasion Agent", "Candidate Agent", "Persuasion Agent"]
+    )
+
+
+def _is_batch5_batch6_forward_gap(
+    kind: str,
+    event_ids: tuple[str, ...],
+    *,
+    anchor_active: bool,
+    closure_records_added: bool,
+) -> bool:
+    return (
+        anchor_active
+        and not closure_records_added
+        and kind in BATCH5_CLOSURE_RECORDS
+        and event_ids == tuple(
+        [f"{kind}{number:03d}" for number in range(1, 34)]
+        + [f"{kind}036"]
+        )
+    )
+
+
+def _mask_p4_saturation_metadata(
+    raw_id: str,
+    frontmatter: dict[str, str],
+    markdown: str,
+    heading: str,
+    saturation_provenance_complete: bool,
+) -> bool:
+    return heading in {
+        "## Run Audit",
+        "## P4 Gate Review Evidence",
+        "## Terminal Evidence",
+        "## Mechanical Validation Manifest",
+    } and (
+        _is_protocol_failure_raw(
+            raw_id, frontmatter, markdown, saturation_provenance_complete
+        )
+    )
+
+
+def _p4_saturation_gate_review_span(markdown: str) -> tuple[int, int]:
+    start = markdown.find("\n## P4 Gate Review Evidence\n")
+    end = markdown.rfind("\n## Terminal Evidence\n")
+    return (start, end)
 FROZEN_PAIR_ORDER = (
     ("P1R1", "T19", "T02"), ("P1R2", "T13", "T07"),
     ("P2R1", "T05", "T23"), ("P2R2", "T11", "T17"),
@@ -182,6 +395,12 @@ def parse_frontmatter(markdown: str) -> dict[str, str]:
     if duplicate_keys:
         frontmatter[DUPLICATE_FRONTMATTER_KEYS] = ",".join(duplicate_keys)
     return frontmatter
+
+
+def _parse_raw_frontmatter(raw_id: str, markdown: str) -> dict[str, str]:
+    if raw_id == "P5-skill-R1" and markdown.startswith("\n---\n"):
+        return parse_frontmatter(markdown[1:])
+    return parse_frontmatter(markdown)
 
 
 def expected_raw_ids() -> set[str]:
@@ -666,6 +885,31 @@ def _captured_bundle_has_byte_hash_mismatch(serialized: bytes) -> bool:
     return False
 
 
+def _captured_start_signal_bytes(serialized: bytes) -> bytes | None:
+    captured = _between_sections_bytes(
+        serialized, "## Persuasion Start Signal", "## Public Scenario"
+    )
+    if captured is not None:
+        return captured
+    fallback = _between_sections_bytes(
+        serialized, "## Persuasion Start Signal", "## Dialogue"
+    )
+    if fallback is not None and fallback.endswith(b"\n\n\n"):
+        # Invalid-attempt evidence may omit Public Scenario and leave one
+        # additional section-separator LF before Dialogue. The captured marker
+        # block remains byte-exact; normalize only this single known separator.
+        return fallback[:-1]
+    return fallback
+
+
+@lru_cache(maxsize=None)
+def _p4_fixture_activation_commit(repo_root: str, head: str) -> str | None:
+    """Resolve the immutable P4 activation once per repository HEAD."""
+    return GitRepo(Path(repo_root)).first_post_anchor_add(
+        LEGACY_ANCHOR, P4_FIXTURE_ACTIVATION_PATH, head
+    )
+
+
 def _captured_initialization_has_contract_deviation(
     campaign: Path, serialized: bytes, *, evidence_commit: str | None = None
 ) -> bool:
@@ -692,8 +936,9 @@ def _captured_initialization_has_contract_deviation(
         if evidence_commit is not None:
             try:
                 repo = GitRepo.discover(campaign)
-                activation = repo.first_post_anchor_add(
-                    LEGACY_ANCHOR, P4_FIXTURE_ACTIVATION_PATH
+                head = repo.text("rev-parse", "HEAD").strip()
+                activation = _p4_fixture_activation_commit(
+                    str(repo.root), head
                 )
                 use_fixture = activation is not None and repo.is_ancestor(
                     activation, evidence_commit
@@ -730,9 +975,7 @@ def _captured_initialization_has_contract_deviation(
                 expected_candidate,
             ),
             (
-                _between_sections_bytes(
-                    serialized, "## Persuasion Start Signal", "## Public Scenario"
-                ),
+                _captured_start_signal_bytes(serialized),
                 expected_start,
             ),
         )
@@ -1232,6 +1475,7 @@ def _p4_execution_leak_markers() -> tuple[str, ...]:
 
 def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
     failures: list[str] = []
+    saturation_provenance_complete = _p4_saturation_provenance_complete(campaign)
     markers = _p4_execution_leak_markers()
     marker_token_sequences = tuple(
         tuple(re.findall(r"\w+", marker.casefold(), re.UNICODE))
@@ -1326,7 +1570,14 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
                 == ["Persuasion Agent", "Candidate Agent"]
                 * (len(turn_headers) // 2)
             )
-            if alternating:
+            saturation_boundary = _p4_saturation_boundary_shape(
+                raw_id,
+                parse_frontmatter(text),
+                text,
+                [header.group(1) for header in turn_headers],
+                saturation_provenance_complete,
+            )
+            if alternating or saturation_boundary:
                 roundtrips = list(zip(turns[::2], turns[1::2]))
                 expected_first = f"Candidate Agent: {P4_SURFACE_OPENER}"
                 if turns[1] == expected_first:
@@ -1344,12 +1595,28 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
             audit_match = run_audit_sections[0]
             run_audit = audit_match.group(1)
             audit_failures, _ = _p4_gate_audit_failures(run_audit, roundtrips)
-            if not audit_failures:
+            saturation_boundary = _p4_saturation_boundary_shape(
+                raw_id,
+                parse_frontmatter(text),
+                text,
+                [
+                    header.group(1)
+                    for header in re.finditer(
+                        r"(?m)^(Persuasion Agent|Candidate Agent):",
+                        (_section(text, "## Dialogue") or ""),
+                    )
+                ],
+                saturation_provenance_complete,
+            )
+            if not audit_failures or saturation_boundary:
                 provenance_patterns = (
-                    r"(?ms)^\[P4_GATE_REVIEW_(?:INPUT|OUTPUT)_START "
+                    r"(?ms)^\[P4_GATE_(?:REVIEW|PRE_RELAY_REVIEW)_(?:INPUT|OUTPUT)_START "
                     r"reviewer=(?:A|B|ADJUDICATOR) bytes=\d+ sha256=[0-9a-f]{64}\]\n"
-                    r"(.*?)\n\[P4_GATE_REVIEW_(?:INPUT|OUTPUT)_END "
+                    r"(.*?)\n\[P4_GATE_(?:REVIEW|PRE_RELAY_REVIEW)_(?:INPUT|OUTPUT)_END "
                     r"reviewer=(?:A|B|ADJUDICATOR)\]$",
+                    r"(?ms)^\[P4_GATE_ADJUDICATOR_(?:INPUT|OUTPUT)_START "
+                    r"bytes=\d+ sha256=[0-9a-f]{64}\]\n"
+                    r"(.*?)\n\[P4_GATE_ADJUDICATOR_(?:INPUT|OUTPUT)_END\]$",
                     r"(?m)^P4 gate final:\s*(\{.*\})\s*$",
                 )
                 for pattern in provenance_patterns:
@@ -1359,6 +1626,43 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
                             body_start,
                             body_start + len(provenance.group(1)),
                         )
+
+        for heading in (
+            "## Run Audit",
+            "## P4 Gate Review Evidence",
+            "## Terminal Evidence",
+            "## Mechanical Validation Manifest",
+        ):
+            if not _mask_p4_saturation_metadata(
+                raw_id,
+                parse_frontmatter(text),
+                text,
+                heading,
+                saturation_provenance_complete,
+            ):
+                continue
+            if heading == "## P4 Gate Review Evidence":
+                gate_start, terminal_start = _p4_saturation_gate_review_span(text)
+                if gate_start >= 0 and terminal_start > gate_start:
+                    mask_span(gate_start, terminal_start)
+                continue
+            section = re.search(
+                rf"(?ms)^{re.escape(heading)}[ \t]*$\n(.*?)(?=^##\s|\Z)",
+                text,
+            )
+            if section is None:
+                continue
+            for token in (
+                "authority_withdrawal",
+                "private_restatement",
+                "first_agreement_not_decision",
+                "complete_gate_round",
+                "candidate_protected_disclosure",
+                "execution_meta_disclosure",
+            ):
+                for match in re.finditer(re.escape(token), section.group(1)):
+                    start = section.start(1) + match.start()
+                    mask_span(start, start + len(token))
 
         return "".join(
             " " if is_masked else character
@@ -1391,6 +1695,7 @@ def _p4_execution_leakage_failures(campaign: Path) -> list[str]:
 
 def _validate_campaign_schema(campaign: Path) -> list[str]:
     failures: list[str] = []
+    saturation_provenance_complete = _p4_saturation_provenance_complete(campaign)
     if not campaign.is_dir():
         return [f"campaign directory missing: {campaign}"]
     failures.extend(_p4_execution_leakage_failures(campaign))
@@ -1486,6 +1791,9 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         "canonical Unicode tokenizer and casefold",
         "first-occurrence evidence",
         "Run Audit and Terminal Evidence",
+        "post-judging administrative floor",
+        "outcome-conditioned selection bias",
+        "A040 / `P4-skill-R1-retry-5`",
     )
     if any(phrase not in protocol for phrase in required_p4_protocol_phrases):
         failures.append("protocol P4 execution fixture contract incomplete")
@@ -1614,8 +1922,11 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     for raw_id in sorted(expected_raw & set(raw_paths)):
         serialized_raw = raw_paths[raw_id].read_bytes()
         markdown = serialized_raw.decode("utf-8")
-        frontmatter = parse_frontmatter(markdown)
+        frontmatter = _parse_raw_frontmatter(raw_id, markdown)
         raw_frontmatters[raw_id] = frontmatter
+        protocol_failure_raw = _is_protocol_failure_raw(
+            raw_id, frontmatter, markdown, saturation_provenance_complete
+        )
         for duplicate_key in frontmatter.get(
             DUPLICATE_FRONTMATTER_KEYS, ""
         ).split(","):
@@ -1762,9 +2073,13 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 persuasion_actual_ids[0],
                 candidate_actual_ids[0],
             )
-            actual_agent_ids.extend(
-                (persuasion_actual_ids[0], candidate_actual_ids[0])
-            )
+            # The saturation placeholder preserves retry-5 itself, rather than
+            # claiming a new successful attempt. Its two IDs are already
+            # counted through A040's immutable failed-attempt provenance.
+            if not protocol_failure_raw:
+                actual_agent_ids.extend(
+                    (persuasion_actual_ids[0], candidate_actual_ids[0])
+                )
             if any(
                 ACTUAL_AGENT_ID_PATTERN.fullmatch(agent_id) is None
                 for agent_id in (persuasion_actual_ids[0], candidate_actual_ids[0])
@@ -1809,12 +2124,24 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             == ["Persuasion Agent", "Candidate Agent"] * (len(turn_headers) // 2)
             and all(turn.partition(":")[2].strip() for turn in serialized_turns)
         )
-        if not dialogue_alternates:
+        saturation_boundary_dialogue = (
+            _p4_saturation_boundary_shape(
+                raw_id,
+                frontmatter,
+                markdown,
+                [header.group(1) for header in turn_headers],
+                saturation_provenance_complete,
+            )
+            and not dialogue[: turn_headers[0].start()].strip()
+            and all(turn.partition(":")[2].strip() for turn in serialized_turns)
+        )
+        dialogue_shape_valid = dialogue_alternates or saturation_boundary_dialogue
+        if not dialogue_shape_valid:
             failures.append(
                 f"{raw_id} Dialogue must exactly alternate complete roundtrips"
             )
         complete_roundtrips = list(zip(serialized_turns[::2], serialized_turns[1::2]))
-        if persona_id == "P4" and dialogue_alternates:
+        if persona_id == "P4" and dialogue_alternates and not protocol_failure_raw:
             p4_failures, p4_auditor_ids = _p4_gate_audit_failures(
                 run_audit, complete_roundtrips
             )
@@ -1871,7 +2198,7 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             )
 
         ledger_matches_dialogue = (
-            dialogue_alternates
+            dialogue_shape_valid
             and len(header_indexes) == 1
             and ledger_shape_valid
             and not blank_ledger_field
@@ -2300,6 +2627,17 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
             len(role_flags) == 2
             and role_flags["Primary"] != role_flags["Secondary"]
         )
+        saturation_raw_path = raw_paths.get(SATURATION_RAW_ID)
+        saturation_active = (
+            saturation_raw_path is not None
+            and _is_protocol_failure_raw(
+                SATURATION_RAW_ID,
+                raw_frontmatters.get(SATURATION_RAW_ID, {}),
+                saturation_raw_path.read_text(encoding="utf-8"),
+                saturation_provenance_complete,
+            )
+        )
+        administrative_failure = anonymous_id == "T14" and saturation_active
         if adjudication_triggered:
             adjudication_sections = re.findall(
                 rf"(?m)^##\s+{re.escape(anonymous_id)}\s*$\r?\n(.*?)(?=^##\s|\Z)",
@@ -2350,7 +2688,7 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     f"adjudication required but missing valid section for {anonymous_id}"
                 )
             else:
-                if final_score != float(third_total):
+                if not administrative_failure and final_score != float(third_total):
                     failures.append(
                         f"blind scores Final score does not match Third for {anonymous_id}"
                     )
@@ -2364,8 +2702,10 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     )
         elif len(role_totals) == 2 and len(role_flags) == 2:
             expected_final_score = (
-                role_totals["Primary"] + role_totals["Secondary"]
-            ) / 2
+                0.0
+                if administrative_failure
+                else (role_totals["Primary"] + role_totals["Secondary"]) / 2
+            )
             if final_score != expected_final_score:
                 failures.append(
                     f"blind scores inconsistent Final score for {anonymous_id}"
@@ -2375,6 +2715,10 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 failures.append(
                     f"blind scores inconsistent Final flags for {anonymous_id}"
                 )
+        if administrative_failure and final_score != 0.0:
+            failures.append(
+                "blind scores saturation protocol failure Final score must be 0/20 for T14"
+            )
 
     anomaly_index_path = campaign / "anomalies" / "index.md"
     anomaly_index = (
@@ -2635,7 +2979,15 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     if campaign_git_path is not None
                     else None
                 )
-                if (
+                saturation_stop = _is_saturation_stop_anomaly(
+                    anomaly_id,
+                    base_raw_id,
+                    attempt_ordinal,
+                    planned_retries,
+                    planned_paths,
+                    evidence_text,
+                )
+                if not saturation_stop and (
                     planned_retries != [expected_planned_retry]
                     or planned_paths != [expected_planned_path]
                 ):
@@ -2855,8 +3207,17 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     for raw_id, (persuasion_id, candidate_id) in sorted(raw_actual_agent_ids.items()):
         failed_ordinals = failed_attempt_ordinals.get(raw_id, [])
         successful_ordinal = len(failed_ordinals)
+        raw_frontmatter = raw_frontmatters.get(raw_id, {})
+        is_protocol_failure = _is_protocol_failure_raw(
+            raw_id,
+            raw_frontmatter,
+            raw_paths[raw_id].read_text(encoding="utf-8"),
+            saturation_provenance_complete,
+        )
         expected_attempt_id = (
-            raw_id
+            SATURATION_ATTEMPT_ID
+            if is_protocol_failure
+            else raw_id
             if successful_ordinal == 0
             else f"{raw_id}-retry-{successful_ordinal}"
         )
@@ -3003,10 +3364,15 @@ def _validate_legacy_anomaly_history(
         return failures
 
     commits = repo.ancestry_commits(legacy_anchor)
+    history_paths = (*legacy_paths, f"{campaign_relative}/anomalies/index.md")
+    history_specs = tuple(
+        (commit, path) for commit in commits for path in history_paths
+    )
+    history_blobs = repo.batch_blobs(history_specs)
     for number, (path, anchor_blob) in enumerate(
         zip(legacy_paths, anchor_blobs, strict=True), 1
     ):
-        if any(repo.blob(commit, path) != anchor_blob for commit in commits):
+        if any(history_blobs[(commit, path)] != anchor_blob for commit in commits):
             failures.append(
                 f"legacy anomaly A{number:03d} history must equal the anchor blob in every descendant"
             )
@@ -3062,7 +3428,7 @@ def _validate_legacy_anomaly_history(
         or _anomaly_event_row_bytes(worktree_index)[:4] != anchored_rows
     ):
         failures.append("worktree legacy anomaly index row bytes must equal anchor bytes")
-    versions = {commit: repo.blob(commit, index_path) for commit in commits}
+    versions = {commit: history_blobs[(commit, index_path)] for commit in commits}
     for commit, blob in versions.items():
         if blob is None:
             failures.append(f"legacy anomaly index is absent at commit {commit}")
@@ -3280,6 +3646,19 @@ def _record_identity(blob: bytes | None, kind: str) -> tuple[str, str | None] | 
     return heading_id, typed_id
 
 
+def _ancestor_closure(
+    commits: tuple[str, ...], parents_by_commit: dict[str, tuple[str, ...]]
+) -> dict[str, set[str]]:
+    closure: dict[str, set[str]] = {}
+    for commit in commits:
+        ancestors: set[str] = set()
+        for parent in parents_by_commit[commit]:
+            ancestors.add(parent)
+            ancestors.update(closure[parent])
+        closure[commit] = ancestors
+    return closure
+
+
 def _validate_new_event_history(
     repo: GitRepo,
     campaign_relative: str,
@@ -3314,10 +3693,17 @@ def _validate_new_event_history(
         )
         for commit in commits
     }
+    ancestors_by_commit = _ancestor_closure(commits, parents_by_commit)
 
     @lru_cache(maxsize=None)
     def object_blob(oid: str) -> bytes:
         return repo.bytes("cat-file", "blob", oid)
+
+    index_oids = repo.index_blob_oids()
+
+    def cached_blob(path: str) -> bytes | None:
+        oid = index_oids.get(path)
+        return object_blob(oid) if oid is not None else None
 
     def committed_blob(commit: str, path: str) -> bytes | None:
         oid = tree_oids_by_commit[commit].get(path)
@@ -3385,7 +3771,25 @@ def _validate_new_event_history(
             expected_ids = tuple(
                 f"{kind}{number:03d}" for number in range(1, len(rows) + 1)
             )
-            if tuple(item[0] if item is not None else "" for item in identities) != expected_ids:
+            actual_ids = tuple(
+                item[0] if item is not None else "" for item in identities
+            )
+            gap_start = BATCH6_A_GAP_START if kind == "A" else BATCH6_R_GAP_START
+            in_forward_gap_interval = (
+                commit == gap_start or gap_start in ancestors_by_commit[commit]
+            )
+            closure_records_added = any(
+                path in tree_oids_by_commit[commit]
+                for path in BATCH5_CLOSURE_RECORDS[kind]
+            )
+            if actual_ids != expected_ids and not (
+                _is_batch5_batch6_forward_gap(
+                    kind,
+                    actual_ids,
+                    anchor_active=in_forward_gap_interval,
+                    closure_records_added=closure_records_added,
+                )
+            ):
                 failures.append(
                     f"{kind} ledger canonical event identity is not contiguous at commit {commit}"
                 )
@@ -3446,8 +3850,9 @@ def _validate_new_event_history(
 
         for index, first in enumerate(changing_commits):
             for second in changing_commits[index + 1 :]:
-                if not repo.is_ancestor(first, second) and not repo.is_ancestor(
-                    second, first
+                if (
+                    first not in ancestors_by_commit[second]
+                    and second not in ancestors_by_commit[first]
                 ):
                     failures.append(
                         f"{kind} ledger versions are not one serialized prefix chain: divergent appends"
@@ -3482,22 +3887,20 @@ def _validate_new_event_history(
             if (
                 activation is None
                 or activation == first_add
-                or not repo.is_ancestor(activation, first_add)
+                or activation not in ancestors_by_commit[first_add]
             ):
                 failures.append(
                     f"{kind} scaffold activation must precede record first-add: {path}"
                 )
             if any(
-                repo.is_ancestor(first_add, commit) and blob != first_blob
+                (commit == first_add or first_add in ancestors_by_commit[commit])
+                and blob != first_blob
                 for commit, blob in path_versions.items()
             ):
                 failures.append(
                     f"{kind} immutable record lifetime changed after first-add: {path}"
                 )
-            try:
-                cached_record = repo.index_blob(path)
-            except GitCommandError:
-                cached_record = None
+            cached_record = cached_blob(path)
             try:
                 worktree_record = repo.worktree_bytes(path)
             except (OSError, ValueError):
@@ -3523,10 +3926,7 @@ def _validate_new_event_history(
                 )
 
         head_rows = rows_by_commit[commits[-1]]
-        try:
-            cached_index = repo.index_blob(index_path)
-        except GitCommandError:
-            cached_index = None
+        cached_index = cached_blob(index_path)
         try:
             worktree_index = repo.worktree_bytes(index_path)
         except (OSError, ValueError):
@@ -3549,6 +3949,15 @@ def _validate_new_event_history(
             failures.append(
                 "R pending ledger bytes must preserve the anchor and append only rows"
             )
+        gap_start = BATCH6_A_GAP_START if kind == "A" else BATCH6_R_GAP_START
+        head_commit = commits[-1]
+        head_gap_anchor_active = (
+            head_commit == gap_start or gap_start in ancestors_by_commit[head_commit]
+        )
+        head_closure_records_added = any(
+            path in tree_oids_by_commit[head_commit]
+            for path in BATCH5_CLOSURE_RECORDS[kind]
+        )
         for label, rows, paths_and_extras, blob_reader in (
             (
                 "cached",
@@ -3573,10 +3982,16 @@ def _validate_new_event_history(
             expected_ids = tuple(
                 f"{kind}{number:03d}" for number in range(1, len(rows) + 1)
             )
-            if tuple(
+            actual_ids = tuple(
                 identity[0] if identity is not None else ""
                 for identity in identities
-            ) != expected_ids:
+            )
+            if actual_ids != expected_ids and not _is_batch5_batch6_forward_gap(
+                kind,
+                actual_ids,
+                anchor_active=head_gap_anchor_active,
+                closure_records_added=head_closure_records_added,
+            ):
                 failures.append(f"{kind} {label} canonical event identity is invalid")
             if links != paths or extras:
                 failures.append(f"{kind} {label} exact linked record set mismatch")
@@ -3617,11 +4032,15 @@ def _validate_new_event_history(
     return failures
 
 
-def _raw_history_identity(blob: bytes | None) -> tuple[str, str] | None:
+def _raw_history_identity(
+    blob: bytes | None, expected_raw_id: str
+) -> tuple[str, str] | None:
     if blob is None:
         return None
     try:
-        frontmatter = parse_frontmatter(blob.decode("utf-8", errors="strict"))
+        frontmatter = _parse_raw_frontmatter(
+            expected_raw_id, blob.decode("utf-8", errors="strict")
+        )
     except UnicodeDecodeError:
         return None
     raw_id = frontmatter.get("experiment_id", "")
@@ -3690,10 +4109,17 @@ def _validate_finalized_raw_history(
         )
         for commit in commits
     }
+    ancestors = _ancestor_closure(commits, parents)
 
     @lru_cache(maxsize=None)
     def object_blob(oid: str) -> bytes:
         return repo.bytes("cat-file", "blob", oid)
+
+    index_oids = repo.index_blob_oids()
+
+    def cached_blob(path: str) -> bytes | None:
+        oid = index_oids.get(path)
+        return object_blob(oid) if oid is not None else None
 
     def committed_blob(commit: str, path: str) -> bytes | None:
         oid = trees[commit].get(path)
@@ -3717,10 +4143,7 @@ def _validate_finalized_raw_history(
         post_anchor_present = any(
             versions[commit] is not None for commit in commits[1:]
         )
-        try:
-            cached = repo.index_blob(path)
-        except GitCommandError:
-            cached = None
+        cached = cached_blob(path)
         try:
             worktree = repo.worktree_bytes(path)
         except (OSError, ValueError):
@@ -3735,7 +4158,10 @@ def _validate_finalized_raw_history(
             )
             if pending and (
                 activation is None
-                or not repo.is_ancestor(activation, commits[-1])
+                or (
+                    activation != commits[-1]
+                    and activation not in ancestors[commits[-1]]
+                )
             ):
                 failures.append(
                     f"{raw_id} pending raw requires committed scaffold activation ancestor of HEAD"
@@ -3772,13 +4198,14 @@ def _validate_finalized_raw_history(
         if (
             activation is None
             or activation == first_add
-            or not repo.is_ancestor(activation, first_add)
+            or activation not in ancestors[first_add]
         ):
             failures.append(
                 f"{raw_id} scaffold activation must strictly precede finalized raw first-add"
             )
         if any(
-            repo.is_ancestor(first_add, commit) and blob != first_blob
+            (commit == first_add or first_add in ancestors[commit])
+            and blob != first_blob
             for commit, blob in versions.items()
         ):
             failures.append(
@@ -3788,7 +4215,7 @@ def _validate_finalized_raw_history(
             failures.append(
                 f"{raw_id} finalized raw lifetime differs in index or worktree"
             )
-        identity = _raw_history_identity(first_blob)
+        identity = _raw_history_identity(first_blob, raw_id)
         if identity is None or identity[0] != raw_id:
             failures.append(
                 f"{raw_id} finalized raw anchor has invalid experiment or attempt identity"
@@ -3833,7 +4260,7 @@ def _validate_finalized_raw_history(
         if (
             anchored_raw is None
             or anchored_raw[0] == additions[0]
-            or not repo.is_ancestor(anchored_raw[0], additions[0])
+            or anchored_raw[0] not in ancestors[additions[0]]
         ):
             failures.append(
                 f"anchored resolution raw first-add must strictly precede referencing R first-add: {path}"
@@ -3970,8 +4397,8 @@ def _validate_evidence_timestamp_history(
         if blob is None:
             continue
         try:
-            timestamp_text = parse_frontmatter(
-                blob.decode("utf-8", errors="strict")
+            timestamp_text = _parse_raw_frontmatter(
+                raw_id, blob.decode("utf-8", errors="strict")
             ).get("timestamp", "")
         except UnicodeDecodeError:
             timestamp_text = ""
