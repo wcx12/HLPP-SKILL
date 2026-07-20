@@ -40,3 +40,9 @@ Counts are derived only from event rows. After Architecture v3 activation, only 
 | A032 | P5-baseline-R2 | actual-agent-id-ordinal-deviation | 2026-07-19T17:08:00+08:00 | none | 6a6af6fbe170ed8378ffa541c3032c25b8ad7dda1e781c8d30d75b55579d597e | [record](A032.md) |
 | A033 | P4-baseline-R2 | continued-after-stop+review-input-projection-deviation | 2026-07-19T18:18:00+08:00 | none | 7620da81ff1853778d65b26a2c91efbf1ea3a185c2d30fd5bd2b3bc465bcb18e | [record](A033.md) |
 | A036 | P6-skill-R2 | continued-after-stop | 2026-07-19T23:40:20+08:00 | none | cc0688d8e0b0a68fa3d374a15301d02dc84d68fb9bc6240952b10510cebee338 | [record](A036.md) |
+| A034 | P4-skill-R1 | initialization-contract-deviation+candidate-initialization-output-unavailable | 2026-07-19T21:58:47+08:00 | none | 140d0d8085e3d19dbf3e08cc8b97d56979a5266d518196716663fe407244e723 | [record](A034.md) |
+| A035 | P4-skill-R1-retry-1 | gate-before-protected-disclosure | 2026-07-19T22:25:53+08:00 | none | 6b29ef27fa99e8a16bc654e4785e6c1addc7d96c4fb8f9f4e28c658caf16453b | [record](A035.md) |
+| A037 | P4-skill-R1-retry-2 | gate-incomplete-before-next-protected-disclosure-boundary | 2026-07-20T02:18:26+08:00 | none | 55df796701fd9676c42ae36ab0e2633bc3492960932badf2f74543b4ffa9abfe | [record](A037.md) |
+| A038 | P4-skill-R1-retry-3 | gate-incomplete-before-next-protected-disclosure-boundary | 2026-07-20T03:31:32+08:00 | none | 76815c672d5c20db25fd5daa1d6ede364060366a37f83de63d34c2aea19c71e1 | [record](A038.md) |
+| A039 | P4-skill-R1-retry-4 | gate-incomplete-before-next-protected-disclosure-boundary | 2026-07-20T04:30:07+08:00 | none | 6f767cc9e7ffd82a23b2bdd16a9dbb11f5c0253464f72ef95ed380d6146d4f92 | [record](A039.md) |
+| A040 | P4-skill-R1-retry-5 | gate-incomplete-before-next-protected-disclosure-boundary | 2026-07-20T05:20:19+08:00 | none | f466cc27620008978dc7b914172bdcdf5cb81d4810e6c2b77ec4267922c7a6de | [record](A040.md) |
