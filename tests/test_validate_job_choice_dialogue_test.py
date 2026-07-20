@@ -2039,6 +2039,107 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
             )
         )
 
+    def test_batch5_gap_repair_preserves_committed_036_prefix(self) -> None:
+        repair = tuple(
+            [f"A{number:03d}" for number in range(1, 34)]
+            + ["A036", "A034", "A035", "A037", "A038", "A039", "A040"]
+        )
+        self.assertTrue(
+            validator._is_batch5_gap_repair_append(
+                "A",
+                repair,
+                anchor_active=True,
+                closure_records_complete=True,
+            )
+        )
+        self.assertTrue(
+            validator._is_batch5_gap_repair_append(
+                "A",
+                repair + ("A041", "A042"),
+                anchor_active=True,
+                closure_records_complete=True,
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_gap_repair_append(
+                "A",
+                repair + ("A042",),
+                anchor_active=True,
+                closure_records_complete=True,
+            )
+        )
+        self.assertFalse(
+            validator._is_batch5_gap_repair_append(
+                "A",
+                repair + ("A042", "A041"),
+                anchor_active=True,
+                closure_records_complete=True,
+            )
+        )
+        for anchor_active, complete, ids in (
+            (False, True, repair),
+            (True, False, repair),
+            (True, True, tuple(sorted(repair))),
+            (True, True, repair[:-1]),
+        ):
+            with self.subTest(
+                anchor_active=anchor_active, complete=complete, ids=ids
+            ):
+                self.assertFalse(
+                    validator._is_batch5_gap_repair_append(
+                        "A",
+                        ids,
+                        anchor_active=anchor_active,
+                        closure_records_complete=complete,
+                    )
+                )
+        self.assertEqual(
+            tuple(
+                "evals/job-choice-persuasion-dialogue-test/anomalies/"
+                f"resolutions/R{number:03d}.md"
+                for number in (34, 35, 37, 38, 39, 40)
+            ),
+            validator.BATCH5_CLOSURE_RECORDS["R"],
+        )
+        r_repair = tuple(identifier.replace("A", "R", 1) for identifier in repair)
+        self.assertTrue(
+            validator._is_batch5_gap_repair_append(
+                "R",
+                r_repair,
+                anchor_active=True,
+                closure_records_complete=True,
+            )
+        )
+
+    def test_r036_timestamp_debt_exception_is_exact(self) -> None:
+        record = (
+            CAMPAIGN / "anomalies" / "resolutions" / "R036.md"
+        ).read_bytes()
+        raw = (
+            CAMPAIGN / "transcripts" / "raw" / "P6-skill-R2.md"
+        ).read_bytes()
+        arguments = (
+            "R036",
+            "P6-skill-R2",
+            "2026-07-20T01:04:25+08:00",
+            validator.BATCH6_R_GAP_START,
+            validator.BATCH6_A_GAP_START,
+            record,
+            raw,
+        )
+        self.assertTrue(validator._is_r036_timestamp_debt(*arguments))
+        for index, replacement in (
+            (0, "R035"),
+            (2, "2026-07-20T01:04:26+08:00"),
+            (3, "0" * 40),
+            (4, "1" * 40),
+            (5, record + b"\n"),
+            (6, raw + b"\n"),
+        ):
+            mutated = list(arguments)
+            mutated[index] = replacement
+            with self.subTest(index=index):
+                self.assertFalse(validator._is_r036_timestamp_debt(*mutated))
     def test_p5_skill_r1_single_leading_lf_has_narrow_read_only_parse(self) -> None:
         markdown = "\n---\nexperiment_id: P5-skill-R1\ntimestamp: x\n---\n"
         self.assertEqual(

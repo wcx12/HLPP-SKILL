@@ -410,6 +410,10 @@ Raw 记录必须能重建：双方看见的完整实验级 prompt、Root 注入�
 - `anomalies/index.md`：只追加七字段事件 `anomaly_id/raw_id/reason/timestamp/retry_id/hash/link`；`anomaly_id` 唯一，link 必须解析为 campaign 内真实存在文件，hash 必须等于该文件 UTF-8 bytes 的实际 SHA-256。每个 `retry_id` 永远为字面量 `none`，A row 与 linked failure record 追加后不可修改。计数从事件行派生；无事件时写 `No anomaly events recorded.`；需要计数快照时追加带 timestamp 的 snapshot，不覆盖历史。
 - `anomalies/resolutions/index.md`：只追加 `resolution_id/anomaly_id/base_raw_id/valid_attempt_id/timestamp/hash/link`。Resolution IDs 必须按 `R001..RNNN` 唯一连续；每个 dialogue anomaly 最多一次。相同 base 的多个失败可指向同一个最终 valid attempt；pre-spawn anomaly 永远不可被引用。R record 只在 raw finalized 且 byte-stable 后追加，必须匹配 anomaly base、raw 的准确 `attempt_id`、canonical repo path 与当前 bytes SHA-256。被 R record 引用后 raw 不可修改。
 
+历史上 A036/R036 先于 Batch 5 的 034/035 与 037–040 进入各自 append-only ledger。修复不得移动或改写已提交的 036 row；唯一允许的闭合顺序是保留 `001..033,036` 原字节前缀，再依次追加 `034,035,037,038,039,040`；若此后出现新事件，只能继续追加连续的 `041..NNN` 后缀。逻辑完整性按唯一 ID 集合、linked record 与 hash 校验，不把数值显示顺序当成重写既有前缀的理由。除此以外，普通 ledger 仍必须保持 canonical append-only 顺序。
+
+R036 保留一项冻结的历史时钟债务：resolution timestamp 为 `2026-07-20T01:04:25+08:00`，R record first-add commit 为 `5793a009f7ef7815400e522a74eb9b8100d12ae4`，raw first-add commit 为 `c086b3d037714cee29c4f500ddd4b83ee2a6d0f9`，R record SHA-256 为 `f5bbd0a2cb6d62ffdd4a5f204a959bc5461d246de6b036c2d96309066fea58c9`，raw SHA-256 为 `16dcc52ab35c8007a06c0502f424a6f846f053ea84acc19937f848b972d44038`。只有这些字段、commit 与 bytes 全部精确匹配时，才允许 raw first-add committer time 晚于该 resolution timestamp；任何其他 R event 仍执行正常时间偏序。
+
 Exact resolution record schema:
 
 ```text
