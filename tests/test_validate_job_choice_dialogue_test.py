@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
@@ -2330,6 +2331,102 @@ class JobChoiceDialogueCampaignValidatorTests(unittest.TestCase):
                     ],
                     checker("P4-baseline-R1", malformed, malformed_expected),
                 )
+
+    def test_frozen_anomaly_provenance_debts_are_exact_byte_bound(self) -> None:
+        checker = getattr(validator, "_frozen_anomaly_provenance_debt", None)
+        self.assertIsNotNone(checker)
+        assert checker is not None
+        for anomaly_id, full_commit, planned_path_debt, agent_id_debt in (
+            ("A030", "4ee81854b6b9e0f352250377284a6bb9583c76b4", False, False),
+            ("A031", "172c80a20d5d38fc18fb0e94bc35d13fecc4c376", True, False),
+            ("A032", "ee322a2d2d8b17091e4a147eefea6682e5266c51", True, True),
+        ):
+            record = (CAMPAIGN / "anomalies" / f"{anomaly_id}.md").read_bytes()
+            debt = checker(anomaly_id, record)
+            self.assertIsNotNone(debt)
+            self.assertEqual(full_commit, debt.evidence_commit)
+            self.assertEqual(planned_path_debt, debt.allow_planned_path_mismatch)
+            self.assertEqual(agent_id_debt, debt.allow_agent_id_ordinal_deviation)
+            self.assertIsNone(checker(anomaly_id, record + b"\n"))
+        self.assertIsNone(checker("A029", (CAMPAIGN / "anomalies" / "A030.md").read_bytes()))
+
+    def test_frozen_raw_anomaly_reference_debts_are_exact_byte_bound(self) -> None:
+        checker = getattr(validator, "_is_frozen_raw_anomaly_reference_debt", None)
+        self.assertIsNotNone(checker)
+        assert checker is not None
+        cases = (
+            ("P5-baseline-R2", {"A032"}),
+            ("P6-skill-R1", {"A030", "A031"}),
+            ("P6-skill-R2", {"A036"}),
+        )
+        for raw_id, expected in cases:
+            raw = (CAMPAIGN / "transcripts" / "raw" / f"{raw_id}.md").read_bytes()
+            self.assertTrue(checker(raw_id, raw, expected))
+            self.assertFalse(checker(raw_id, raw + b"\n", expected))
+            self.assertFalse(checker(raw_id, raw, expected | {"A999"}))
+
+    def test_frozen_provenance_bypass_branches_are_individually_bounded(self) -> None:
+        record31 = (CAMPAIGN / "anomalies" / "A031.md").read_bytes()
+        debt31 = validator._frozen_anomaly_provenance_debt("A031", record31)
+        self.assertIsNotNone(debt31)
+        assert debt31 is not None
+        self.assertEqual(
+            frozenset(
+                {
+                    "initialization-contract-deviation",
+                    "frozen-skill-bundle-byte-hash-mismatch",
+                }
+            ),
+            debt31.allowed_detected_categories,
+        )
+        self.assertTrue(
+            validator._evidence_raw_id_matches(
+                ["P6-skill-R1"], "P6-skill-R1-retry-1", "P6-skill-R1", debt31
+            )
+        )
+        self.assertFalse(
+            validator._evidence_raw_id_matches(
+                ["P6-skill-R1"],
+                "P6-skill-R1-retry-1",
+                "P6-skill-R1",
+                replace(debt31, allow_base_evidence_raw_id=False),
+            )
+        )
+        for category in (
+            "initialization-contract-deviation",
+            "frozen-skill-bundle-byte-hash-mismatch",
+        ):
+            self.assertTrue(
+                validator._allows_detected_category_debt(debt31, category)
+            )
+        self.assertFalse(
+            validator._allows_detected_category_debt(debt31, "continued-after-stop")
+        )
+        self.assertTrue(validator._allows_planned_path_debt(debt31))
+        self.assertFalse(
+            validator._allows_planned_path_debt(
+                replace(debt31, allow_planned_path_mismatch=False)
+            )
+        )
+
+        record32 = (CAMPAIGN / "anomalies" / "A032.md").read_bytes()
+        debt32 = validator._frozen_anomaly_provenance_debt("A032", record32)
+        self.assertIsNotNone(debt32)
+        assert debt32 is not None
+        self.assertTrue(
+            validator._allows_agent_id_ordinal_debt(
+                debt32, {"actual-agent-id-ordinal-deviation"}
+            )
+        )
+        self.assertFalse(
+            validator._allows_agent_id_ordinal_debt(debt32, {"timeout"})
+        )
+        self.assertFalse(
+            validator._allows_agent_id_ordinal_debt(
+                replace(debt32, allow_agent_id_ordinal_deviation=False),
+                {"actual-agent-id-ordinal-deviation"},
+            )
+        )
 
     def test_campaign_schema_rejects_stale_preserved_anomaly_references(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

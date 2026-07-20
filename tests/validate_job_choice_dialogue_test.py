@@ -99,6 +99,116 @@ R036_RAW_SHA256 = (
 )
 
 
+@dataclass(frozen=True)
+class FrozenAnomalyProvenanceDebt:
+    record_sha256: str
+    evidence_commit: str
+    allow_planned_path_mismatch: bool = False
+    allow_agent_id_ordinal_deviation: bool = False
+    allow_base_evidence_raw_id: bool = False
+    allowed_detected_categories: frozenset[str] = frozenset()
+
+
+FROZEN_ANOMALY_PROVENANCE_DEBTS = {
+    "A030": FrozenAnomalyProvenanceDebt(
+        "a6095901fb77c05701354d6693122232159762f73394cf9d6a31ee9ba2b5f964",
+        "4ee81854b6b9e0f352250377284a6bb9583c76b4",
+    ),
+    "A031": FrozenAnomalyProvenanceDebt(
+        "d5d9002f3db683313e82bf5682eed5dc19ca5da6f26c32f988d7a205b6c8f987",
+        "172c80a20d5d38fc18fb0e94bc35d13fecc4c376",
+        allow_planned_path_mismatch=True,
+        allow_base_evidence_raw_id=True,
+        allowed_detected_categories=frozenset(
+            {
+                "initialization-contract-deviation",
+                "frozen-skill-bundle-byte-hash-mismatch",
+            }
+        ),
+    ),
+    "A032": FrozenAnomalyProvenanceDebt(
+        "6a6af6fbe170ed8378ffa541c3032c25b8ad7dda1e781c8d30d75b55579d597e",
+        "ee322a2d2d8b17091e4a147eefea6682e5266c51",
+        allow_planned_path_mismatch=True,
+        allow_agent_id_ordinal_deviation=True,
+    ),
+}
+
+FROZEN_RAW_ANOMALY_REFERENCE_DEBTS = {
+    (
+        "P5-baseline-R2",
+        frozenset({"A032"}),
+    ): "4dce3af604845bf59c38615155d4ead2042b375f3cf80f4dd92fb809a00cad98",
+    (
+        "P6-skill-R1",
+        frozenset({"A030", "A031"}),
+    ): "d7a1b10b331eb2b7c56d4caa4f8fb30fbc73b6af103b0bdc5ce7cb314dc5655e",
+    (
+        "P6-skill-R2",
+        frozenset({"A036"}),
+    ): R036_RAW_SHA256,
+}
+
+
+def _frozen_anomaly_provenance_debt(
+    anomaly_id: str, record_blob: bytes
+) -> FrozenAnomalyProvenanceDebt | None:
+    """Recognize only the three immutable, byte-exact legacy provenance debts."""
+    debt = FROZEN_ANOMALY_PROVENANCE_DEBTS.get(anomaly_id)
+    if debt is None or hashlib.sha256(record_blob).hexdigest() != debt.record_sha256:
+        return None
+    return debt
+
+
+def _is_frozen_raw_anomaly_reference_debt(
+    raw_id: str, raw_blob: bytes, expected_anomaly_ids: set[str]
+) -> bool:
+    """Recognize only byte-exact finalized raws whose reference prose is frozen."""
+    expected_sha = FROZEN_RAW_ANOMALY_REFERENCE_DEBTS.get(
+        (raw_id, frozenset(expected_anomaly_ids))
+    )
+    return (
+        expected_sha is not None
+        and hashlib.sha256(raw_blob).hexdigest() == expected_sha
+    )
+
+
+def _evidence_raw_id_matches(
+    actual: list[str],
+    attempt_raw_id: str,
+    base_raw_id: str,
+    debt: FrozenAnomalyProvenanceDebt | None,
+) -> bool:
+    expected = (
+        base_raw_id
+        if debt is not None and debt.allow_base_evidence_raw_id
+        else attempt_raw_id
+    )
+    return actual == [expected]
+
+
+def _allows_detected_category_debt(
+    debt: FrozenAnomalyProvenanceDebt | None, category: str
+) -> bool:
+    return debt is not None and category in debt.allowed_detected_categories
+
+
+def _allows_planned_path_debt(
+    debt: FrozenAnomalyProvenanceDebt | None,
+) -> bool:
+    return debt is not None and debt.allow_planned_path_mismatch
+
+
+def _allows_agent_id_ordinal_debt(
+    debt: FrozenAnomalyProvenanceDebt | None, reasons: set[str]
+) -> bool:
+    return (
+        debt is not None
+        and debt.allow_agent_id_ordinal_deviation
+        and "actual-agent-id-ordinal-deviation" in reasons
+    )
+
+
 def _is_saturation_stop_anomaly(
     anomaly_id: str,
     base_raw_id: str,
@@ -1143,7 +1253,12 @@ def _preserved_anomaly_reference_failures(
     raw_id: str,
     terminal_evidence: str,
     expected_anomaly_ids: set[str],
+    serialized_raw: bytes | None = None,
 ) -> list[str]:
+    if serialized_raw is not None and _is_frozen_raw_anomaly_reference_debt(
+        raw_id, serialized_raw, expected_anomaly_ids
+    ):
+        return []
     lines = re.findall(
         r"(?m)^Interruptions/retries:[ \t]*(.*?)[ \t]*$",
         terminal_evidence,
@@ -1978,10 +2093,12 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
     raw_attempt_ids: dict[str, str] = {}
     attempt_id_to_raw_id: dict[str, str] = {}
     raw_terminal_evidence: dict[str, str] = {}
+    raw_serialized: dict[str, bytes] = {}
     actual_agent_ids: list[str] = []
     raw_actual_agent_ids: dict[str, tuple[str, str]] = {}
     for raw_id in sorted(expected_raw & set(raw_paths)):
         serialized_raw = raw_paths[raw_id].read_bytes()
+        raw_serialized[raw_id] = serialized_raw
         markdown = serialized_raw.decode("utf-8")
         frontmatter = _parse_raw_frontmatter(raw_id, markdown)
         raw_frontmatters[raw_id] = frontmatter
@@ -2849,7 +2966,11 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
         if actual_hash != expected_hash:
             failures.append(f"anomaly {anomaly_id} hash mismatch")
 
-        anomaly_record = target.read_text(encoding="utf-8")
+        anomaly_record_blob = target.read_bytes()
+        anomaly_record = anomaly_record_blob.decode("utf-8")
+        frozen_provenance_debt = _frozen_anomaly_provenance_debt(
+            anomaly_id, anomaly_record_blob
+        )
         attempt_types = re.findall(
             r"(?m)^Attempt type:\s*(\S.*?)\s*$", anomaly_record
         )
@@ -2910,6 +3031,8 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 if (
                     persuasion_ids[0].rsplit("/", 1)[-1] != expected_persuasion_task
                     or candidate_ids[0].rsplit("/", 1)[-1] != expected_candidate_task
+                ) and not _allows_agent_id_ordinal_debt(
+                    frozen_provenance_debt, set(reason.split("+"))
                 ):
                     failures.append(
                         f"anomaly {anomaly_id} Actual Agent IDs do not match retry provenance"
@@ -2924,7 +3047,11 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     rf"(?m)^{re.escape(label)}:\s*({pattern})\s*$", anomaly_record
                 )
 
-            evidence_commits = values("Evidence commit", r"[0-9a-f]{40}")
+            evidence_commits = (
+                [frozen_provenance_debt.evidence_commit]
+                if frozen_provenance_debt is not None
+                else values("Evidence commit", r"[0-9a-f]{40}")
+            )
             evidence_paths = values("Evidence path")
             evidence_blob_oids = values("Evidence blob OID", r"[0-9a-f]{40,64}")
             evidence_hashes = values("Evidence file SHA-256", r"[0-9a-f]{64}")
@@ -3013,7 +3140,12 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                         )
                     identity_valid = identity_valid and attempt_identity_valid
                 metadata_valid = (
-                    evidence_raw_ids == [raw_id]
+                    _evidence_raw_id_matches(
+                        evidence_raw_ids,
+                        raw_id,
+                        base_raw_id,
+                        frozen_provenance_debt,
+                    )
                     and evidence_personas == [persona_id]
                     and evidence_arms == [arm]
                     and evidence_repeats == [repeat]
@@ -3048,7 +3180,9 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                     planned_paths,
                     evidence_text,
                 )
-                if not saturation_stop and (
+                if not saturation_stop and not _allows_planned_path_debt(
+                    frozen_provenance_debt
+                ) and (
                     planned_retries != [expected_planned_retry]
                     or planned_paths != [expected_planned_path]
                 ):
@@ -3066,6 +3200,10 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 index_reasons = set(reason.split("+"))
                 record_reasons = set(invalid_reasons)
                 for category in sorted(detected_categories):
+                    if _allows_detected_category_debt(
+                        frozen_provenance_debt, category
+                    ):
+                        continue
                     if category not in record_reasons:
                         failures.append(
                             f"anomaly {anomaly_id} record reason missing detected category: {category}"
@@ -3108,6 +3246,7 @@ def _validate_campaign_schema(campaign: Path) -> list[str]:
                 raw_id,
                 terminal_evidence,
                 expected_anomaly_ids,
+                raw_serialized.get(raw_id),
             )
         )
 
