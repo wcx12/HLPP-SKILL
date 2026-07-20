@@ -1,0 +1,26 @@
+2026-07-20T02:09:19.335169Z ERROR codex_models_manager::cache: failed to load models cache: missing field `supports_reasoning_summaries` at line 88 column 5
+2026-07-20T02:09:21.980372Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:09:22.079497Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:09:22.762810Z  WARN codex_core::shell_snapshot: Failed to create shell snapshot for powershell: Shell snapshot not supported yet for PowerShell
+2026-07-20T02:09:23.082622Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:09:23.376042Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.376076Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.390554Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.390583Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.402756Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.402791Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.417909Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.417943Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.432987Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.433019Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.446310Z  WARN codex_core_skills::loader: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:23.446340Z  WARN codex_core_skills::loader: ignoring interface.icon_large: icon path with '..' must resolve under plugin assets/
+2026-07-20T02:09:24.196002Z  WARN codex_core_plugins::remote::remote_installed_plugin_sync: failed to download remote installed plugin bundle remote_plugin_id=plugin_connector_68df33b1a2d081918778431a9cfca8ba plugin=canva marketplace=openai-curated-remote error=plugin.json name `app-68df33b1a2d081918778431a9cfca8ba` does not match marketplace plugin name `canva`
+2026-07-20T02:09:38.036731Z  WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt[0]: prompt must be at most 128 characters path=C:\Users\10627\.codex\.tmp\plugins\plugins\ngs-analysis\.codex-plugin/plugin.json
+2026-07-20T02:09:53.069416Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 204ms)...
+2026-07-20T02:10:08.302361Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (2/5 in 439ms)...
+2026-07-20T02:10:23.769029Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (3/5 in 785ms)...
+2026-07-20T02:10:39.585366Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (4/5 in 1.611s)...
+2026-07-20T02:10:56.201684Z  WARN codex_core::responses_retry: stream disconnected - retrying sampling request (5/5 in 3.032s)...
+2026-07-20T02:11:14.251345Z  WARN codex_core::client: falling back to HTTP
+2026-07-20T02:11:15.781234Z ERROR codex_models_manager::manager: failed to renew cache TTL: missing field `supports_reasoning_summaries` at line 88 column 5

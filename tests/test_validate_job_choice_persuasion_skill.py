@@ -66,6 +66,28 @@ class JobChoicePersuasionValidatorTests(unittest.TestCase):
         mutated = self.boundaries.replace("违反硬底线", "偏离舒适区", 1)
         self.assertIn("stops on unverifiable facts autonomy or hard floors", self.validate(boundaries=mutated))
 
+    def test_delegated_decision_authority_must_fail_closed_before_disclosure(self) -> None:
+        required = (
+            "撤回决定权",
+            "我的偏好不是你的答案",
+            "我不会替你拍板",
+            "对话外",
+            "私下独立复述",
+            "无需回报",
+            "第一次同意不算决定",
+            "三项未同时完成",
+            "不得询问受保护偏好",
+            "一个短回应",
+            "只回应一次并停止",
+        )
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                mutated = self.branches.replace(phrase, "已删除保护语句")
+                self.assertIn(
+                    "fail-closes delegated decision authority before protected disclosure",
+                    self.validate(branches=mutated),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

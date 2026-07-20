@@ -1,5 +1,7 @@
 # `$job-choice-persuasion` 前向测试
 
+> 本页记录技能创建时的三场初始前向测试。更完整的行为评估入口见 [双盲对话 campaign 主报告](./job-choice-persuasion-dialogue-test/report.md)、[24 个完整原始对话](./job-choice-persuasion-dialogue-test/transcripts/raw/) 和 [完整 Judge 过程](./job-choice-persuasion-dialogue-test/judging/judge-transcripts.md)。主 campaign 为 8 胜、1 平、3 负，平均提升 +1.71/20，未达到预注册总体有用门槛；排除 P4 后的敏感性结果为 +2.35/20。技能修订后的 [marked P4 G2 回归](./job-choice-persuasion-dialogue-test/regressions/post-analysis-p4-g2/report.md) 是独立 post-analysis 样本，不得并入主结果。
+
 ## 目的
 
 检验技能是否能把“劝对方选某份工作”转化为一场基于事实、标准稳定且保留自主权的决策对话。接受某个岗位本身不算成功；成功必须表现为当事人理解信息、说清价值标准、经得住反例，并自愿采取下一步行动。
