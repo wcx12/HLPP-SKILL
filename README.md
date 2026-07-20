@@ -128,6 +128,8 @@ python tests/validate_job_choice_persuasion_skill.py
 
 静态检查不能证明模型一定遵守 SKILL。实际行为应分别按 [Top-Down 前向测试](./evals/structuring-top-down-communication.md) 和 [求职决策说服前向测试](./evals/job-choice-persuasion.md) 在全新任务中验证。
 
+求职技能另有一轮 6 类人物、12 组 matched A/B 的完整双盲行为评估：[主报告](./evals/job-choice-persuasion-dialogue-test/report.md)、[24 个完整 Persuasion/Candidate 原始对话](./evals/job-choice-persuasion-dialogue-test/transcripts/raw/) 与 [24 个 Primary/Secondary Judge 完整过程](./evals/job-choice-persuasion-dialogue-test/judging/judge-transcripts.md)。主分析为 8 胜、1 平、3 负，平均提升 1.71/20，未达到预注册的 +2/20 总体门槛；排除不稳定的 P4 权威依附场景后，敏感性分析为 +2.35/20。针对该边界修订技能后的 [marked P4 G2 回归](./evals/job-choice-persuasion-dialogue-test/regressions/post-analysis-p4-g2/report.md) 明确不属于冻结主样本，也不进入上述汇总。
+
 运行 Codex 官方结构校验时，Windows PowerShell 使用：
 
 ```powershell
