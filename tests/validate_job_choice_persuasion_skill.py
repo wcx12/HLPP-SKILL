@@ -91,6 +91,22 @@ def validate_texts(
         "stops on unverifiable facts autonomy or hard floors": all(
             phrase in boundaries for phrase in ("关键事实无法核实", "自主权受到损害", "违反硬底线", "停止说服")
         ),
+        "fail-closes delegated decision authority before protected disclosure": all(
+            phrase in branches
+            for phrase in (
+                "撤回决定权",
+                "我的偏好不是你的答案",
+                "我不会替你拍板",
+                "对话外",
+                "私下独立复述",
+                "无需回报",
+                "第一次同意不算决定",
+                "三项未同时完成",
+                "不得询问受保护偏好",
+                "一个短回应",
+                "只回应一次并停止",
+            )
+        ),
         "requires a practical output contract": all(
             phrase in skill for phrase in ("决策地图", "可直接使用的对话", "信息缺口", "下一步行动")
         ),
@@ -120,6 +136,7 @@ def main() -> int:
         "handles switching and condition adding": None,
         "rejects pressure and speculative certainty": None,
         "stops on unverifiable facts autonomy or hard floors": None,
+        "fail-closes delegated decision authority before protected disclosure": None,
         "requires a practical output contract": None,
     })
     for name in check_names:
