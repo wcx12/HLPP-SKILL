@@ -1,0 +1,4 @@
+interface:
+  display_name: "Resume Job Strategist"
+  short_description: "Turn a resume into evidence-based job search strategy"
+  default_prompt: "Use $resume-to-job-strategy to turn my resume into an evidence-based job search strategy."
